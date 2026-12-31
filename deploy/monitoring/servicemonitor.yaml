@@ -1,0 +1,13 @@
+# Example only. Requires a Service exposing the port named "web" (label app: arec).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: arec
+spec:
+  selector:
+    matchLabels:
+      app: arec
+  endpoints:
+    - port: web
+      path: /metrics
+      interval: 30s

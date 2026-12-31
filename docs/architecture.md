@@ -1,0 +1,181 @@
+# Architecture
+
+This page separates what **exists today** from what the
+[specification](../SPECIFICATION.md) **plans**. Planned parts are marked as such. Where the
+specification leaves a value open, it is shown as `TODO_`.
+
+## What exists today (milestone 0)
+
+The repository is a Cargo workspace with two crates.
+
+| Crate | Content today |
+|---|---|
+| `arec` | The binary. Parses `--config <file.json>`, `--version`, `--help`, loads the settings, binds `0.0.0.0:<WEB_PORT>`, serves HTTP, handles SIGTERM and SIGINT |
+| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout). The engine will live here later |
+
+There is no MXL, NMOS, audio or WebRTC code yet. `/readyz` currently reports ready
+immediately after the port is bound, because there are no flows or registry to wait for
+(see [roadmap](roadmap.md), contract rule V7).
+
+```mermaid
+flowchart LR
+    subgraph arec_bin["crate arec (binary)"]
+        CLI["CLI: --config, --version, --help"]
+        SIG["signal handling: SIGTERM, SIGINT"]
+    end
+    subgraph core["crate arec-core (library)"]
+        CFG["config: env, JSON file, defaults"]
+        HTTP["http: livez, readyz, metrics"]
+        ENG["engine (planned)"]
+    end
+    CLI --> CFG
+    CLI --> HTTP
+    SIG --> HTTP
+    HTTP -. "later" .-> ENG
+```
+
+## Planned overall structure
+
+aRec follows one principle: **one receiver per track** for recording and **one sender per
+track** for playback, plus a **timecode receiver**. It shares the platform contract
+V1-V14 with its sister project, the MXL audio player (aPlay).
+
+```mermaid
+flowchart LR
+    MXLIN["MXL flows in"] --> RX["NMOS receiver per track"]
+    RX --> REC["recorder thread"]
+    REC --> WR["writer thread"]
+    WR --> LIB[("library: one mono file per channel")]
+    REC -- "pass-through if armed" --> TX["NMOS sender per track"]
+    LIB --> PLAY["playback engine"]
+    PLAY --> TX
+    TX --> MXLOUT["MXL flows out"]
+    REC --> MET["meters and peaks"]
+    MET -- "WebSocket" --> UI["web UI"]
+    API["REST API"] <--> UI
+    API --> STATE[("state: edit list, groups, takes, markers")]
+    LTC["LTC receiver"] --> REC
+```
+
+## Audio path and threads (planned)
+
+Recording:
+
+1. The recorder thread reads from the MXL ring buffer of each armed track (float32,
+   48 kHz, planar) and hands the samples to a writer thread (milestone 1).
+2. The **audio thread must not allocate, lock or log.** It never writes to disk itself
+   (contract rule V12).
+3. The **writer thread** writes one lossless mono file per channel into the library
+   (`LIBRARY_DIR`). The raw container format is `TODO_`.
+4. Playback reads the files block by block from disk, never the whole file into memory,
+   and feeds the sender of each track.
+5. Edits are stored as an **edit list** under `STATE_DIR` (and the library). Source files
+   are never changed. Storage format (the contract mentions SQLite): see V11 in the
+   [implementation plan](../IMPLEMENTATION_PLAN.md).
+
+Priorities (planned):
+
+| Work | Priority |
+|---|---|
+| Recorder thread | Real-time opt-in via `RECORDER_RT_PRIORITY` (`off`, or 1 to 49; SCHED_FIFO needs the capability `cap_sys_nice+p`, otherwise SCHED_OTHER with a warning) |
+| Writer thread | `TODO_` not specified |
+| Opus encoder (monitoring) | Own thread, never in the audio thread. Recording has priority |
+| Export, also during recording | Throttled, low priority, pauses when the write buffer is full. Recording has priority. Rate and threads: `TODO_` |
+
+Currently `RECORDER_RT_PRIORITY` is only parsed and validated; it is not applied.
+
+## Monitoring path (planned, milestone 10)
+
+Monitoring is a listening path only. It follows the chain used by aPlay:
+Opus (stereo, 10 ms frames, 128 kbit/s), sent via RTSP to MediaMTX, played in the browser
+over WHEP. Expected latency is about 80 to 150 ms (a guideline, not guaranteed).
+
+```mermaid
+flowchart LR
+    SEL["channel selection per session"] --> DM["downmix BS.775 from 3.0 up"]
+    DM --> LIM["soft limiter"]
+    LIM --> ENC["Opus encoder thread"]
+    ENC -- "RTSP" --> MTX["MediaMTX"]
+    MTX -- "WHEP" --> BR["browser"]
+```
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant R as aRec
+    participant M as MediaMTX
+    B->>R: start listening
+    R->>M: publish Opus over RTSP
+    B->>M: WHEP offer
+    M-->>B: answer, then audio over WebRTC
+    loop keepalive
+        B->>R: keepalive
+    end
+    Note over R: without keepalive listening stops after 15 s
+```
+
+Details from the specification:
+
+- Listening starts on demand with a keepalive; without keepalive it stops after 15 s.
+- WHEP answers 404 and 503 are shown in the UI as "not ready" (exact wording `TODO_`).
+- Levels do not travel over WebRTC; they come over a WebSocket (10 Hz, dBFS per channel,
+  with clip indication per channel).
+- Two listening sources (proposal): live inputs, and recorded files.
+- The setting names `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
+  `MEDIAMTX_API_URL`, `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
+  `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN` are a proposal and **not implemented**. Default
+  ports are `TODO_`; they must differ from those of aPlay and the mixer.
+- Open: ICE port and TURN, a shared crate with aPlay.
+- The downmix is configurable by preset through `GET /downmix`, `PUT /downmix`,
+  `DELETE /downmix` and `GET /downmix/reference`. Path prefix and authentication: `TODO_`.
+
+## NMOS and MXL (planned, milestone 2)
+
+- One NMOS receiver per track connects to an MXL audio flow; the channel count of the flow
+  decides the format of the track. One NMOS sender per track publishes a flow in the
+  output domain (`MXL_OUTPUT_DOMAIN_DIR`, `MXL_OUTPUT_DOMAIN_ID`). An additional receiver
+  takes the timecode.
+- IDs are derived deterministically from `NMOS_SEED`; only IP literals are announced;
+  registration works without DNS-SD via `NMOS_REGISTRY_ADDRESS` and `_PORT`. IS-05 is
+  handled as in contract rule V9. See [configuration.md](configuration.md) and the
+  contract table in the [implementation plan](../IMPLEMENTATION_PLAN.md).
+
+## HTTP surface
+
+Implemented today: `/livez`, `/readyz`, `/metrics` on the web port. Planned: REST API and
+WebSocket (milestone 3, details `TODO_`), widgets, config export and import
+(`GET/POST /api/v1/config/export|import`, contract rule V10). Authentication through
+`API_TOKEN` (method `TODO_`).
+
+## Web UI
+
+The UI in `web/` is React 19 built on [audio-ui](https://github.com/ouestlabs/audio-ui)
+(MIT, vendored under `web/src/vendor/audio-ui/`). The audio engine of audio-ui is not
+used: the UI is display and remote control only. The build is a single self-contained
+`web/dist/index.html`.
+
+Today the prototype simulates operation without a backend: selection, undo, ring
+recording, CSV, project export, monitoring, pass-through, CPU and RAM and display delay.
+It is **not a reference for backend behaviour**; the specification is.
+
+```mermaid
+flowchart LR
+    subgraph today["today"]
+        P["UI prototype with simulated data"]
+    end
+    subgraph planned["planned"]
+        U["web UI"] -- "REST" --> A["arec API"]
+        A -- "WebSocket meters" --> U
+        U -- "WHEP" --> MTX["MediaMTX"]
+    end
+    P -. "milestone 4 connects it" .-> U
+```
+
+## Security and operation
+
+- The container runs as non-root (uid and gid 1000). The example Kubernetes manifest sets
+  a read-only root file system.
+- No secrets in logs or metrics. `API_TOKEN` is never printed (the code prints
+  `<redacted>`).
+- Embedding as a widget is allowed only according to `WIDGET_FRAME_ANCESTORS` (not
+  implemented yet).

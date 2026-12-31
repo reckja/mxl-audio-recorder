@@ -1,0 +1,566 @@
+# aRec - Spezifikation
+
+Status: Entwurf, normativ. Änderungen am Verhalten erfolgen zuerst hier.
+Kennzeichnung: `(Vorschlag)` = Vorschlag des Autors, noch nicht bestätigt;
+`TODO_` = offen, nicht erfunden. Schlüsselwörter MUSS / SOLL / KANN im Sinne von RFC 2119.
+Entscheidungen von Jan (Runde 3, 31.12.2026) sind als MUSS formuliert; was dort nicht
+entschieden wurde, steht als `(Vorschlag)` oder `TODO_`. Abschnitt 3.5 (Delay-Kompensation)
+ist ausdrücklich noch nicht entschieden.
+
+## 1. Zweck und Abgrenzung
+
+aRec ist ein Mehrspur-Recorder und -Player für MXL-Audio-Flows (Projektname "aRec",
+MXL Multitrack Recorder/Player, Repository `mxl-audio-recorder`). Es ist ein Schwesterprojekt des
+MXL Audio Players (aPlay, Rust, MIT) und MUSS denselben Plattform-Vertrag V1-V14
+einhalten (siehe IMPLEMENTATION_PLAN.md).
+
+Grundprinzip: aRec ist ein **Receiver pro Spur** (Aufnahme) und ein **Sender pro Spur**
+(Wiedergabe), dazu ein **Timecode-Receiver** (LTC zuerst, siehe Abschnitt 7).
+
+Nicht-Ziele: In-Ear-Monitoring über MXL (Latenz zu hoch, dafür lokale Stagebox-DSP),
+Audio-Bearbeitung mit Effekten (Vorschlag).
+
+## 2. Begriffe, Audioformat und Zeitbasis
+
+- **Gruppe**: Ordnungsgruppe wie Publikum oder Playback.
+- **Spur**: ein Mono-Kanal oder ein Multichannel-Block.
+- **Block**: Spur mit mehreren Kanälen. Formate: Mono, Stereo, **3.0** (L, R, C),
+  **4.0 Quadro** (L, R, Ls, Rs), **4.0 Ambisonics** (1. Ordnung), 5.1, **7.1**, 5.1.4,
+  **7.1.4**. Kanalreihenfolge siehe 2.1.
+- **Kanal**: ein einzelner Kanal eines aufgeklappten Blocks.
+- Insgesamt bis zu 64 Kanäle.
+- Eingang und Ausgang: float32, 48 kHz, planare Ringpuffer (MXL).
+- **Takt**: Der Takt ist der Sample-Index auf der Plattform-Uhr (MXL, siehe V2). Alle
+  Positionen von Clips, Markern und Timecode beziehen sich darauf.
+- **Interne Ablage**: Pro Kanal wird eine Mono-Datei geschrieben, auch bei Multichannel-
+  Blöcken. Aufnahme speichert verlustfrei; Containerformat der Rohdaten: TODO_.
+- Mehrkanaldateien entstehen nur beim Export (Abschnitt 9).
+- Mono-Spuren haben keinen Einklapp-Pfeil. Aufklappen gibt es nur bei Multichannel-Blöcken.
+
+### 2.1 Formate und Kanalreihenfolge
+
+Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
+
+| Format | Kanäle | Reihenfolge |
+|---|---|---|
+| Mono | 1 | M |
+| Stereo | 2 | L R |
+| 3.0 | 3 | L R C |
+| 4.0 Quadro | 4 | L R Ls Rs |
+| 4.0 Ambisonics (1. Ordnung) | 4 | W Y Z X (AmbiX, SN3D) |
+| 5.1 | 6 | L R C LFE Ls Rs (WAV-Norm) |
+| 7.1 | 8 | L R C LFE Lss Rss Lrs Rrs (WAV-Norm) |
+| 5.1.4 | 10 | TODO_ (Reihenfolge der vier Höhenkanäle festlegen) |
+| 7.1.4 | 12 | TODO_ (Reihenfolge der vier Höhenkanäle festlegen) |
+
+- Ambisonics 1. Ordnung ist ein Block mit vier Kanälen in der Reihenfolge **AmbiX**
+  (W Y Z X) mit Normalisierung **SN3D**. Das Format MUSS im Export im iXML-Block benannt
+  werden (Feldnamen: TODO_), damit Folgeprogramme es erkennen.
+- Die Formate stehen überall zur Wahl, wo Formate gewählt werden: Formatfeld der Spur,
+  Spur erstellen, CSV-Import, Export.
+- Das Format einer Spur bestimmt sich aus dem Flow (3); die Wahl in der Oberfläche
+  gilt für leere Spuren.
+
+## 3. Aufnahme
+
+- Pro Spur MUSS ein NMOS-Receiver existieren, der mit einem MXL-Audio-Flow verbunden wird.
+  Der Eingang einer Spur ist direkt der MXL/NMOS-Flow des Receivers. Die Kanalzahl des
+  Flows bestimmt das Format der Spur.
+- Der Aufnahmepfad liest aus dem MXL-Ringpuffer und übergibt die Daten in einen
+  Writer-Thread (Milestone 1). Der Audio-Thread DARF NICHT allokieren, sperren oder loggen.
+- Priorität des Recorder-Threads: `RECORDER_RT_PRIORITY` (`off` oder 1-49, Standard `off`).
+- Aufnahmen werden als Takes in der Bibliothek (`LIBRARY_DIR`) abgelegt.
+- Undo und Wiederherstellen gelten NICHT für Aufnahmen (Abschnitt 6).
+
+### 3.1 Ringaufnahme
+
+- Im Menü einschaltbar, standardmässig aus, im Show-Modus gesperrt.
+- Das Limit ist eine Zeit oder ein Speicherplatz. Der jeweils andere Wert wird live
+  berechnet und angezeigt, aus den scharfen Kanälen, der Abtastrate und der Bittiefe.
+- Das Limit gilt für die ganze Aufnahme (Vorschlag; Limit pro Gruppe später).
+- Geschrieben wird in Segmenten von etwa 10 Minuten. Gelöscht wird immer das älteste ganze
+  Segment.
+- Als gut markierte Takes können vor dem Überschreiben geschützt werden. Der Schutz ist ein
+  eigener Schalter, standardmässig an (Vorschlag).
+- Die Oberfläche MUSS deutlich zeigen, dass die Ringaufnahme läuft und wie viel Zeit noch
+  vorhanden ist.
+- Die Statusleiste zeigt grob, wie lange die Aufnahme noch Platz hat (freier Speicher
+  geteilt durch die Datenrate der scharfen Kanäle).
+- Metriken zur Ringaufnahme: TODO_ (Namen nicht festgelegt).
+
+### 3.2 Start und Stop per Taste
+
+- Taste **R** startet und stoppt die Aufnahme. Ein Stop innerhalb der ersten Sekunde nach
+  dem Start MUSS ignoriert werden (Schutz vor Doppeltipp).
+
+### 3.3 Überschreiben (Overwrite)
+
+- Nimmt man über vorhandenes Material auf, folgt das Überschreiben der gewählten Ebene
+  (Gruppe, Block oder Kanal, 6.1). Der Schnitt am vorhandenen Material geschieht beim Stop.
+  Die Quelldaten bleiben unverändert (6, nicht-destruktiv).
+- Offen: genaues Verhalten bei mehreren betroffenen Clips und Rückgängig (TODO_).
+
+### 3.4 Durchschleifen
+
+- Bei **scharfer** Spur wird der Eingang auf den **Sender dieser Spur** durchgeschleift. Der
+  Standard ist **an**.
+- Beim **Abspielen** kommt auf dem Sender das Aufgenommene (nicht der Eingang).
+- Das Durchschleifen ist ein Schalter **pro Spur**. Er ist auch im **Show-Modus** bedienbar.
+- Der Durchschleifpfad MUSS die Aufnahme nicht beeinflussen (kein Blockieren des
+  Aufnahmepfads, Audio-Thread ohne Allokation und Sperren).
+- Der Prototyp in `web/` zeigt nur Schalter und Anzeige, kein Audio.
+- Offen: zusätzliche Latenz des Durchschleifens und Verhalten beim Umschalten während
+  der Aufnahme (TODO_).
+
+### 3.5 Delay-Kompensation (Vorschlag, noch nicht entschieden)
+
+**Status: Vorschlag. Nicht entschieden, nicht umgesetzt, nicht in der Oberfläche.** Nichts
+in diesem Abschnitt ist MUSS. Dieses **Kanal-Delay-Konzept** ist **getrennt** von der
+**Anzeige-Verzögerung beim Mithören** (8.1.1): Diese ist entschieden und verschiebt nur die
+Darstellung; das Kanal-Delay-Konzept hier bleibt Vorschlag.
+
+Vorschlag:
+
+- Ein **Kanal-Delay in Samples** wird als Metadatum pro Kanal gespeichert.
+- Standard ist **Rohaufnahme** (Delay 0, es wird nichts verschoben).
+- Bei **scharfem** Kanal ist der Wert **gesperrt**.
+- Es gibt **nur positive Delays**, jeweils **gegen einen Referenzkanal** (der Referenzkanal
+  hat Delay 0, die übrigen werden später gespielt).
+- Das **Maximum** ist **1 s** (48000 Samples bei 48 kHz).
+
+Offene Fragen:
+
+- Soll das Kanal-Delay im Player (aPlay) bei der Wiedergabe, beim Schreiben oder nur als
+  Metadatum wirken? (Die Anzeige-Verzögerung in 8.1.1 ist davon unabhängig.)
+- Wirkt sie in Wiedergabe, Mithören, Export, oder nur als Metadatum im Export (iXML)?
+- Wie wird der Referenzkanal gewählt (pro Block, pro Gruppe, pro Take)?
+- Wo wird der Wert gespeichert (Edit-Liste, Take, Spur) und gilt er pro Kanal oder pro Block?
+- Wie verhält sich der Wert zu Clips, die verschoben wurden, und zu Schnitten?
+- Vorzeichenkonvention und Anzeigeeinheit (Samples, ms)?
+
+## 4. Wiedergabe
+
+- Pro Spur MUSS ein NMOS-Sender existieren, der einen MXL-Audio-Flow in der Output-Domain
+  (`MXL_OUTPUT_DOMAIN_DIR`, `MXL_OUTPUT_DOMAIN_ID`) bereitstellt.
+- Transport: Play, Stop, Locate, Loop. Details TODO_.
+- Zeitbereich und Loop werden nur im Lineal oben gezogen.
+- Bei der Wiedergabe liefert der Sender das Aufgenommene (3.4).
+
+### 4.1 Loop und Bereich (wie audio-ui)
+
+- **Loop einschalten** springt sofort an den Loop-Start und spielt dort ab, ohne dass Start
+  gedrückt werden muss.
+- **Strg/Cmd+L** legt den Loop über die Auswahl (Bereich oder gewählte Clips). Ohne Auswahl
+  schaltet es den Loop an oder aus.
+- Der markierte **Bereich** hat oben in der Mitte einen **Gain-Griff** (hoch/runter ziehen,
+  die Marke zeigt zum Beispiel "-1 dB") und in den oberen Ecken **Fade-Griffe** (Fade in,
+  Fade out). Die Kurvenform der Fades wird per Klick gewählt: schnell, linear, langsam,
+  glatt.
+- Gain und Fades wirken direkt auf den Bereich, **ohne zu schneiden** (nicht-destruktiv).
+- Befehle für den Bereich: Stummschalten, Ausschneiden, Löschen, Normalisieren.
+- Die Oberfläche kennt zwei Button-Arten wie audio-ui: Icon-Buttons (Transport oben) und
+  Buttons mit Text.
+
+## 5. Take-Dialog, Bibliothek und Marker
+
+- Nach einer Aufnahme MUSS ein Take-Dialog angeboten werden: gut / schlecht / löschen.
+- Der Take-Name im Dialog ist automatisch vorausgefüllt (letzter Name, Zahl am Ende
+  hochgezählt) und lässt sich überschreiben.
+- Takes erhalten Name, Zeitstempel und Farbe (Vorschlag).
+- Löschen MUSS bestätigt werden (Vorschlag).
+- Ein Schalter im Menü bestimmt, ob jede neue Aufnahme automatisch einen Take anlegt. Bei
+  aus wird an den letzten Take angehängt, ohne neuen Bibliothekseintrag und ohne
+  Take-Dialog (Vorschlag).
+- Marker lassen sich setzen, umbenennen und löschen. Im Show-Modus ist Löschen gesperrt,
+  Setzen bleibt erlaubt.
+
+### 5.1 Clip-Status gut/schlecht
+
+- Jeder **Clip** hat einen Status gut oder schlecht. Der Status des Takes ist der
+  **Standard**, der Status des Clips **übersteuert** ihn.
+- Rechtsklick auf einen Clip: "Auf gut setzen" / "Auf schlecht setzen". Das Menü darf weitere
+  Befehle haben: Teilen, Duplizieren, Löschen, Gain, Fade.
+- Hat ein Take Clips mit unterschiedlichem Status, zeigt die Library "gemischt
+  (3 von 18 gut)".
+- Der Take-Schalter in der Library setzt weiterhin **alle** Clips des Takes.
+- "Bad Takes ausblenden" blendet nur Takes aus, deren Clips **alle** schlecht sind.
+- Der Schutz guter Takes in der Ringaufnahme (3.1) bei gemischten Takes: TODO_.
+
+### 5.2 Take aus der Library auf die Timeline
+
+- Entfernt man einen Take aus der Timeline, **bleibt er in der Library** und lässt sich per
+  Rückgängig zurückholen.
+- Ein Take lässt sich aus der Library per **Drag** oder **an der Cursorposition** auf die
+  Timeline einsetzen.
+- **Löschen aus der Library ist endgültig** (mit Bestätigung), es gibt keinen Papierkorb.
+
+## 6. Bearbeitung (DAW-artig, nicht-destruktiv)
+
+- Schneiden, Verschieben und Gain pro Clip. Die Quelldaten werden NIE verändert.
+- Der Schnittzustand wird als Edit-Liste in `STATE_DIR` bzw. der Bibliothek persistiert.
+
+### 6.1 Bearbeitungsstufen
+
+- Bearbeitet wird auf drei Stufen: **Gruppe**, **Block**, **Kanal**.
+  - Gruppe: Eine Aktion wirkt auf alle Clips der Gruppe, die zum selben Take gehören
+    (Vorschlag).
+  - Block: Eine Aktion wirkt auf alle Kanäle des Blocks.
+  - Kanal: Eine Aktion wirkt auf einen Kanal.
+- In keinem Modus werden zusätzlich einzelne Kanäle markiert, die nicht zur gewählten Stufe
+  gehören.
+
+### 6.2 Auswahl und Verschieben
+
+- Auswahl wie im Datei-Explorer: Klick wählt einen Clip, Shift wählt einen Bereich, Strg
+  (am Mac Cmd) fügt einzelne Clips hinzu oder nimmt sie weg, Ziehen in der Spur zieht ein
+  Auswahlrechteck über mehrere Spuren. Ausgewählte Clips lassen sich gemeinsam verschieben.
+- Clips lassen sich auf andere Spuren ziehen. Mono-Clips gehen auf jede Monospur. Ein
+  einzelner Kanal eines aufgeklappten Blocks geht auf jede Monospur. Ganze Block-Clips gehen
+  nur auf Blöcke gleichen Formats (Vorschlag).
+- **Kanalzeilen** aufgeklappter Blöcke sind gültiges Ziel für Mono-Clips und einzelne
+  Kanäle, wenn die Zeile frei ist. Ein herausgelöster Kanal kann zurück in seine
+  Kanalzeile.
+- Ein **verweigerter Drop** MUSS den Clip an seiner Stelle lassen: Meldung und Ergebnis
+  stimmen überein, die Zeit ändert sich nicht.
+- **Strg-Ziehen kopiert** (am Mac Cmd). **Alt** bleibt der Wechsel der Ebene (Einzelkanal).
+- Die Statuszeile weist darauf hin: im Block- oder Gruppenmodus zieht ein Kanal den ganzen
+  Block.
+- Nach dem Herausziehen beider Stereo-Kanäle bleibt kein leerer Streifen mit "!" zurück.
+- Eine Gruppenzeile wird nicht als Ziel für die nächste Spur gewählt.
+- Ein Drag am linken Clip-Rand (Trimm-Griff) zeigt einen Hinweis, statt nichts zu tun.
+- Ein Cursor-Klick im Lane setzt den Cursor wie bisher (jeder Klick setzt ihn).
+- Clips haben **keine Farbleiste**. Die Farben von Gruppe und Spur bleiben. Ein Clip behält
+  beim Verschieben auf eine andere Spur seine ursprüngliche Farbe.
+- Die Statuszeile nennt die Auswahl nach Stufe, zum Beispiel «Gruppe Publikum gewählt
+  (3 Spuren)», «Block Publikum Surround 5.1 gewählt (6 Kanäle)» oder «Kanal Ls gewählt».
+  Im Modus Gruppe erscheint nie «1 Clip gewählt».
+- Die Farbwahl in der Werkzeugleiste färbt die gewählten Clips. Das Kreuz setzt sie auf die
+  Spurfarbe zurück.
+
+### 6.3 Undo und Tastaturkürzel
+
+- **Undo und Wiederherstellen** gibt es als Knöpfe und per Tastatur. Sie gelten nur für
+  Schnitt und Bearbeitung, nicht für Aufnahmen. Tiefe und Persistenz: TODO_.
+- **Tastaturkürzel** sind im Menü frei änderbar, mit Lernmodus (Taste drücken, zuweisen),
+  wie beim Audioplayer. Beispiele: Teilen = C, Zoom rein = 2, Zoom raus = 1. Der
+  Tastaturdialog MUSS vollständig lesbar sein (keine überlagerten Zeilen, auch bei den
+  festen Kürzeln und der letzten Zeile). Lernen für beliebige Funktionen: 6.7.
+- Ein USB-Shuttle (Shuttle Pro) wird über die Tastenzuordnung des Rechners angebunden, dann
+  reicht der Lernmodus (Vorschlag). Direktes Auslesen per WebHID bleibt eine spätere Option.
+
+### 6.4 Spuren und Gruppen verwalten
+
+- Es gibt die Knöpfe **Gruppe erstellen** und **Spur erstellen**; ein Zahnrad-Menü gibt es
+  nicht.
+- Der Spurname wird per Einzelklick auf den Namen bearbeitet, das Format per Klick auf das
+  Formatfeld (nur bei leeren Spuren und im Edit-Modus), die Farbe per Klick auf den
+  Farbstreifen. Ein Klick auf die übrige Zeile wählt die Spur. Gruppe und Spur haben je
+  eine eigene Farbe.
+- Die **Spurliste links** ist breiter als bisher, besonders der Gruppenkopf. Die Breite ist per
+  Ziehen einstellbar, der Standard ist grösser, Namen werden nicht so stark gekürzt.
+- Beim Start einer Aufnahme zeigt eine Gruppenzeile entweder einen **durchgehenden Balken**
+  in der Gruppenfarbe oder nichts (keine kleinen Striche). Beim Stop verschwinden die Balken.
+- Die Zuordnung einer Spur zu einer Gruppe geschieht durch Einordnen (Ziehen).
+- **Namen per CSV** lassen sich exportieren und importieren. Spalten: Nummer, NMOS-UUID
+  (optional), Name, Gruppe, **Format** (Mono, Stereo, 3.0, 4.0 Quadro, 4.0 Ambisonics, 5.1,
+  7.1, 5.1.4, 7.1.4). Die Zuordnung läuft über die Spurnummer oder die NMOS-UUID.
+  Dateikodierung und Trennzeichen: TODO_.
+  - Das Format lässt sich per CSV nur bei **leeren Spuren** ändern. Sonst gibt die
+    Importvorschau einen **Zeilenfehler**; die übrigen Zeilen werden angewendet.
+  - Im Show-Modus ist der CSV-Import des Formats gesperrt.
+
+### 6.5 Bearbeiten während der Aufnahme (Schnittcursor)
+
+- Die Sperre "Bearbeiten während der Aufnahme" gilt **nur im Show-Modus**.
+- Im **Edit-Modus** gibt es einen zweiten Cursor, den **Schnittcursor**, getrennt vom
+  **Aufnahmekopf** und in eigener Farbe.
+- Teilen (C), Löschen, Verschieben, Trimmen, Gain und Fades wirken am Schnittcursor bzw. auf
+  die Auswahl. Der Aufnahmekopf läuft weiter.
+- Der gerade aufgenommene Clip ist **bis zum Stop ausgenommen**.
+- Cursor-Sprünge im Lineal setzen den **Schnittcursor**, nie den Aufnahmekopf. Ein Sprung
+  darf die Aufnahme nicht stören.
+- Marker, Scharfschalten und Mithören bleiben während der Aufnahme frei. **Alle scharf** und
+  **Spuren entschärfen** bleiben während der Aufnahme gesperrt.
+- Der Export während der Aufnahme: 9.2.
+
+### 6.6 Bereichsbearbeitung
+
+Gain, Fades und die Befehle für den markierten Bereich: siehe 4.1. Sie sind
+nicht-destruktive Edit-Listen-Einträge (6) und gelten für Undo (6.3).
+
+### 6.7 Lernen für beliebige Funktionen
+
+Wie beim Player (aPlay, Abschnitt "MIDI und Tastaturkürzel im Browser (Learn-Modus)" der
+aPlay-Spezifikation; Details dort nachsehen, TODO_ Abgleich).
+
+- Ein **Lern-Button** schaltet den Lernmodus ein. Man klickt ein Bedienelement an und drückt
+  dann eine Taste oder sendet MIDI. Die Zuordnung wird gespeichert.
+- Es gibt eine **Liste** der Zuordnungen. **Doppelbelegungen** MÜSSEN gemeldet werden.
+- **Export und Import als JSON.**
+- Lernen und Zuordnen gehen nur im **Edit-Modus**. Benutzen der Zuordnung im Show-Modus:
+  (Vorschlag) erlaubt, TODO_ bestätigen.
+- Beispiel: "Gruppe Drums scharf schalten".
+- **Web MIDI** wird verwendet, wo der Browser es kann.
+- Ob die Zuordnungen im Browser, in `STATE_DIR` oder im Projekt liegen: TODO_.
+
+## 7. Timecode
+
+- Der Recorder hat einen **Timecode-Receiver**. Die Quelle ist wählbar; zuerst wird der
+  LTC-Receiver umgesetzt (Milestone 9).
+- Weitere Quellen: TODO_. Framerate-Handhabung: TODO_.
+
+## 8. Monitoring und Pegelanzeigen
+
+### 8.1 Mithören per WebRTC
+
+Entscheidung von Jan: Abhören läuft per WebRTC, wie beim Player (aPlay). Milestone 10.
+Wortwahl: In der Oberfläche heisst es **"Mithören"** (englisch "Monitoring") mit
+Kopfhörer-Symbol (Menü, Statuszeile "Mithören: 3 Kanäle", Panel), nicht "Hörweg". Diese
+Spezifikation darf Abhören und Hörweg sagen.
+
+- WebRTC ist nur der **Hörweg**. Es dient nicht der Aufnahme, nicht einem virtuellen
+  Soundcheck, nicht der Pegelanzeige und nicht der Bedienung.
+- Kette: Opus (Stereo, 10 ms Frames, 128 kbit/s), per RTSP an MediaMTX, im Browser per WHEP,
+  wie bei aPlay.
+- Die Latenz liegt bei etwa 80-150 ms (Richtwert, nicht zugesichert).
+- **Abhörmischung**: eine Mischung **pro Sitzung**, ohne Mischpult-Funktionen. Es gibt nur
+  die **Kanalwahl** (per Kopfhörer-Knopf an Kanal, Block oder Spur); es gibt **keinen Pegel
+  und kein Panorama pro Kanal** (das macht der Audio-Mixer AMX). Mehrere gewählte Einzelkanäle
+  gehen als Mono-Summe (Leistungssumme, Vorschlag) auf beide Ohren. Die Oberfläche zeigt die
+  gewählten Kanäle und den Downmix an (ersetzt das Pegel/Pan-Panel des Prototyps).
+- **Downmix auf Stereo (ab 3.0), nur fürs Mithören**:
+  - Ein Block mit drei oder mehr Kanälen (3.0, 4.0 Quadro, 5.1, 7.1, 5.1.4, 7.1.4) wird im
+    Hörzweig auf Stereo heruntergemischt, mit Anzeige in der Oberfläche. Für Mono und
+    Stereo gibt es keinen Downmix.
+  - Es gilt **ITU-R BS.775**: Center und Surrounds mit **-3 dB**, Höhenkanäle mit **-6 dB**,
+    **LFE weggelassen**.
+  - Die **Aufnahme bleibt immer diskret**. Der Downmix verändert weder Aufnahme noch
+    Dateien noch Export.
+  - Die **Meter zeigen die Kanäle** (8.2), nicht den Downmix.
+  - Ein **weicher Limiter** wirkt **nur im Hörzweig**, nie in der Aufnahme.
+  - Ambisonics (4.0): Downmix auf Stereo nicht festgelegt (TODO_).
+- **Preset-Format des Audio-Mixers**: Der Downmix ist als Preset beschreibbar, im Format des
+  MXL Audio Mixers (Schlüssel und JSON-Aufbau: TODO_, aus dem Mixer übernehmen).
+  - Formate: mono, stereo, 3.0, 5.1, 7.1, 5.1.4, 7.1.4. (4.0 Quadro im Preset: TODO_.)
+  - Verstärkung pro Eintrag von **-inf** (als Text "-inf") bis **+24 dB**.
+  - API-Pfade wie bei aPlay: `GET /downmix`, `PUT /downmix`, `DELETE /downmix` (zurück auf
+    BS.775) und `GET /downmix/reference` (liefert die BS.775-Referenz). Präfix und
+    Authentisierung: TODO_ (wie bei aPlay, 12).
+- **Zwei Hörarten** (Vorschlag): live die Eingänge, und aufgenommene Dateien. Dateien werden
+  blockweise von der Platte gelesen, nie ganz in den Arbeitsspeicher.
+- **Pegel** kommen per WebSocket (10 Hz, dBFS pro Kanal) mit Clip-Anzeige pro Kanal.
+- Der Encoder läuft in einem eigenen Thread, nie im Audio-Thread. Die Aufnahme hat Vorrang.
+- Das Hören startet auf Abruf mit Keepalive; ohne Keepalive stoppt es nach 15 s.
+- WHEP-Antworten 404 und 503 zeigt die Oberfläche als "Hören nicht bereit" bzw. "Mithören
+  nicht bereit" (Wortlaut TODO_).
+- Einstellungsnamen wie bei Mixer und aPlay (Vorschlag, noch nicht in der Konfiguration
+  umgesetzt): `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
+  `MEDIAMTX_API_URL`, `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_ICE_UDP_PORT`,
+  `MEDIAMTX_BIN`. Pfad-Präfix zum Beispiel `stack/audio-recorder` (Vorschlag). Default-Ports:
+  TODO_; sie MÜSSEN sich von denen von aPlay (8964/8609/8209) und vom Mixer unterscheiden.
+- Offen: ICE-Port und TURN, gemeinsames Crate mit aPlay.
+- Quellenangabe: Wird Code aus dem MXL Audio Mixer (MIT) übernommen, gehört er in
+  THIRD_PARTY_NOTICES.md. Das ist noch nicht geschehen.
+- Prototyp: Mithören steht standardmässig auf **"noch nicht aktiv (Vorschau)"**, es kommt
+  kein Ton. Die Kopfhörer-Knöpfe bleiben bedienbar. Die Testauswahl im Menü ist klar als
+  "Test" beschriftet: "bereit", "Strom noch nicht da (WHEP 404)", "Server nicht erreichbar
+  (WHEP 503)".
+
+#### 8.1.1 Anzeige-Verzögerung beim Mithören (Entscheidung von Jan)
+
+Das Hören im Browser per WebRTC kommt etwa 80-150 ms später als das, was die Oberfläche
+zeigt; Cursor und Pegelanzeigen laufen dem Ton voraus. Die Kompensation lässt die Anzeige
+(Wiedergabe-Cursor, Meter, Clip-LED) um die Hörverzögerung **zurückfallen**.
+
+- Drei **Modi**, **gemerkt pro Browser**: **"Automatisch"** (Standard), **"An"** und **"Aus"**.
+  - Automatisch: Die Verzögerung schaltet sich zu, sobald ein Kopfhörer (Mithören per WebRTC)
+    aktiv ist, und wieder ab, wenn kein Kopfhörer aktiv ist.
+  - Beim Hören über den **MXL-Mixer** ist im Recorder kein Kopfhörer aktiv, die Anzeige läuft
+    also ohne Verzögerung (dort beträgt sie nur etwa 10 ms, die Kompensation würde die Anzeige
+    sichtbar nachziehen und stört). Mit "Aus" lässt sie sich auch dauerhaft abschalten.
+- Der Wert ist in **ms einstellbar**. Standard 100 ms (Vorschlag). Eine automatische Messung
+  aus dem WebRTC-Weg ist ein späterer Vorschlag.
+- Sie wirkt **nur auf die Darstellung** (Cursor, Meter), nie auf Aufnahme, Schnitt oder
+  Ausgänge. Bearbeitungen (Teilen, Marker setzen) arbeiten an der echten Position.
+- Prototyp: Menü "Anzeige-Verzögerung (Mithören)" mit Modus
+  (Automatisch/An/Aus) und ms-Wert, simuliert.
+- Das ist **etwas anderes** als das Kanal-Delay-Konzept in 3.5, das weiter nur Vorschlag ist.
+
+### 8.2 Pegelanzeigen
+
+- Pegel (Meter) und Live-Peaks werden über WebSocket geliefert (Milestone 3).
+- Pegelanzeigen sind senkrecht. Jeder Balken ist so hoch wie eine Kanalzeile. Ein Mono-Kanal
+  hat einen Balken, bei Multichannel stehen die Balken nebeneinander und sind schmaler. Die
+  Zeilenhöhe ist einstellbar.
+- Die Meter zeigen immer die **Kanäle** der Spur, auch wenn der Hörzweig heruntergemischt
+  wird (8.1). Bei eingeschalteter Anzeige-Verzögerung fallen sie zurück (8.1.1).
+
+### 8.3 CPU- und RAM-Anzeige
+
+- Wie beim Player: Anzeige von CPU und RAM für **Prozess** und **System**, zusätzlich der
+  **Füllstand des Schreibpuffers** der Aufnahme.
+- Metrik- und API-Namen: TODO_ (V7). Der Prototyp simuliert die Werte.
+
+## 9. Export und Projekt
+
+- Export der Spuren nach **Mehrkanal-BWF** und **RF64 WAV** (Milestone 11). Metadaten
+  (bext, iXML): TODO_. Für Ambisonics (2.1) wird der Formatname im iXML geschrieben.
+- Das ganze **Projekt** lässt sich als JSON exportieren und importieren, wie beim
+  Audioplayer. Das Audio kommt als ZIP dazu. Die Audioformate gehen bis 7.1.4, inklusive
+  3.0, 4.0 Quadro, 4.0 Ambisonics und 7.1. Zusammenhang mit
+  `GET/POST /api/v1/config/export|import` (V10) und die Endpunkte des ZIP-Pakets: TODO_.
+
+### 9.1 Export-Dialog
+
+- Der Export ist eine **Kopie**; das Original bleibt vollständig.
+- Wählbarer **Bereich**: von **Marker bis Marker**, zusätzlich ein freier Zeitbereich und der
+  markierte Bereich.
+- **Mehrere Abschnitte** zwischen Markern lassen sich auf einmal exportieren; die Dateien
+  werden nach den Markern benannt (Muster bei doppelten Namen: TODO_).
+- Das Zielformat ist aus den Formaten in 2.1 wählbar.
+
+### 9.2 Export während der Aufnahme
+
+- Der Export ist nur im **Edit-Modus** möglich, auch während der Aufnahme. Im Show-Modus ist
+  er gesperrt.
+- Exportierbar sind fertige Takes und der laufende Take "bis jetzt" (nur das bereits
+  Gespeicherte).
+- Der Export läuft **gedrosselt mit niedriger Priorität** und **pausiert bei vollem
+  Schreibpuffer**. Die **Aufnahme hat Vorrang** (V12: Audio-Thread schreibt nie selbst auf
+  Platte).
+- Konkrete Drosselung (Rate, Threads): TODO_.
+
+## 10. Betriebsarten
+
+- **Edit-Modus**: volle Bearbeitung. Standard (Vorschlag).
+- **Show-Modus**: Bedienung eingeschränkt auf Aufnahme/Wiedergabe, Bearbeitung gesperrt;
+  versehentliche Änderungen MÜSSEN verhindert werden. Details TODO_. Bereits festgelegt:
+  - Ringaufnahme ist gesperrt (3.1).
+  - Marker löschen ist gesperrt, Marker setzen bleibt erlaubt (5).
+  - Das Format einer Spur ist nur im Edit-Modus änderbar (6.4), ebenso das Format per CSV.
+  - Bearbeiten während der Aufnahme ist im Show-Modus gesperrt (6.5).
+  - Export ist nur im Edit-Modus möglich (9.2).
+  - Lernen und Zuordnen von Funktionen nur im Edit-Modus (6.7).
+  - Durchschleifen (3.4), Marker setzen, Scharfschalten und Mithören bleiben bedienbar.
+- Der aktuelle Modus MUSS als Metrik `mxl_recorder_mode` sichtbar sein.
+
+## 11. Konfiguration
+
+Alle Einstellungen kommen aus Umgebungsvariablen, optional aus einer JSON-Datei.
+Rangfolge: Umgebung > Datei > Standardwert. Leere Umgebungswerte gelten als nicht gesetzt.
+Unbekannte Schlüssel in der Datei werden abgelehnt.
+
+| Einstellung | Standard |
+|---|---|
+| STATE_DIR | /config |
+| LIBRARY_DIR | /data/library |
+| WEB_PORT | 8090 (Platzhalter, TODO_ endgültiger Wert) |
+| NMOS_PORT | TODO_ |
+| NMOS_SEED, NMOS_LABEL | nicht gesetzt |
+| NMOS_TAGS | {} (JSON-Objekt: String auf Array von Strings) |
+| NMOS_HOST_ADDRESS | nicht gesetzt |
+| NMOS_REGISTRY_ADDRESS / _PORT | nicht gesetzt |
+| NMOS_QUERY_ADDRESS / _PORT | nicht gesetzt |
+| NMOS_DNS_SD | false |
+| MXL_DOMAIN_SCAN_PATH | /Volumes/mxl |
+| MXL_OUTPUT_DOMAIN_DIR, MXL_OUTPUT_DOMAIN_ID | nicht gesetzt |
+| MXL_HISTORY_DURATION_NS | 200000000 |
+| MXL_CLEANUP_ON_EXIT | false |
+| SHUTDOWN_TIMEOUT_S | 10 (mindestens 1) |
+| RECORDER_RT_PRIORITY | off (max. 49) |
+| API_TOKEN | nicht gesetzt; DARF NIE geloggt werden |
+| WIDGET_FRAME_ANCESTORS | 'self' |
+
+Die WebRTC-Einstellungen (`PREVIEW_*`, `MEDIAMTX_*`, Abschnitt 8.1) sind Vorschlag und
+stehen noch nicht in dieser Tabelle.
+
+Einstellungen für Ringaufnahme, Take-Automatik, Tastaturkürzel, Zeilenhöhe, Lern-Zuordnungen,
+Sprache, Farbschema, Breite von Spurliste und Seitenpanel, Anzeige-Verzögerung sind
+Bedienoberflächen-Einstellungen (Abschnitte 3.1, 5, 6.3, 6.7, 8.1.1, 8.2, 13.1). Ob und wo sie persistiert
+werden (Projekt, `STATE_DIR`, Browser): TODO_.
+
+Ungültiger Wert: Prozess MUSS mit Exit-Code 78 und klarer Meldung (Schlüssel + Grund) enden.
+Port-Bind-Fehler: Exit-Code 75. SIGTERM: geordnetes Beenden innerhalb `SHUTDOWN_TIMEOUT_S`,
+Exit-Code 143.
+
+## 12. HTTP-Schnittstelle
+
+- `/livez`: 200, solange der Prozess läuft.
+- `/readyz`: 503 bis bereit, danach 200.
+- `/metrics`: Prometheus-Text, Präfix `mxl_recorder_`; mindestens
+  `mxl_recorder_build_info` und `mxl_recorder_mode`.
+- REST-API und WebSocket: TODO_ (Milestone 3). Authentisierung über `API_TOKEN`
+  (Verfahren TODO_).
+- Einbettung als Widget nur gemäss `WIDGET_FRAME_ANCESTORS`.
+
+## 13. Web-Oberfläche
+
+- Die Web-Oberfläche baut auf `ouestlabs/audio-ui` (MIT) auf (Timeline-, Clip- und
+  Meter-Bausteine, vendored in `web/src/vendor/audio-ui/`, siehe THIRD_PARTY_NOTICES.md).
+  Die Audio-Engine von audio-ui wird nicht verwendet; die Oberfläche ist reine Anzeige und
+  Fernsteuerung.
+- Abweichungen vom Design von audio-ui, jeweils mit eigenem Code:
+  - Ziehen in der Spur wählt Clips (Rechteck), nicht einen Zeitbereich. Shift und Strg wie
+    im Explorer.
+  - Alt schaltet auf Einzelkanal; in audio-ui bedeutet Alt Kopieren.
+  - Der Name wird per Einzelklick bearbeitet; ein Klick auf die übrige Zeile wählt die Spur.
+  - Die Wellenform wird eigens gezeichnet, weil die Komponente von audio-ui echte Audiodaten
+    braucht.
+- Der Prototyp in `web/` simuliert die Bedienung (Auswahl, Undo, Ringaufnahme, CSV, Projekt,
+  Mithören, Durchschleifen, CPU/RAM, Anzeige-Verzögerung) ohne Backend. Er ist keine Referenz für Backend-Verhalten; massgeblich ist diese
+  Spezifikation.
+
+### 13.1 Bedienoberfläche (Entscheidungen Runde 3)
+
+- **Sprache**: Deutsch und Englisch umschaltbar, Standard Deutsch.
+- **Farbschema**: Dunkel, Hell und automatisch nach System umschaltbar, wie beim Player.
+- **Seitenpanel** (Library und Marker): wegklappbar, anpinnbar, in der Breite einstellbar. Es
+  ist beim Start offen; der Zustand wird gemerkt.
+- **Ringaufnahme-Dialog**: Die Einheit (GB, h, min) steht direkt hinter der Zahl, der
+  Gegenwert ("≈ 29 min" bzw. "≈ 41 GB") direkt dahinter, leicht angegraut. Die Herleitung
+  unten bleibt, ebenso die Dimmung des inaktiven Felds.
+- **Handbuch**: Ein Knopf öffnet ein Markdown-Handbuch in einem neuen Fenster, Aufbau wie
+  beim Player (aPlay-Spezifikation nachsehen; steht dort nichts, ein einfaches
+  Inhaltsverzeichnis). Zweisprachig, nur Bedienung, Technik später. Ort der Dateien: TODO_.
+- Spurlisten-Breite, Gruppenbalken, Clip-Farben: 6.2 und 6.4. Mithören-Panel: 8.1.
+
+## 14. Sicherheit und Betrieb
+
+- Container läuft als Nicht-Root (uid/gid 1000).
+- Keine Geheimnisse in Logs oder Metriken.
+- Beispiele und Doku verwenden nur example.com und 192.0.2.0/24.
+
+## 15. Offene Punkte
+
+Technisch offen (`TODO_`):
+
+- endgültiger WEB_PORT, NMOS_PORT
+- Format der Rohaufnahmen, Undo-Tiefe und -Persistenz, Timecode-Quellen und Framerate
+- WebRTC: Default-Ports, ICE-Port und TURN, gemeinsames Crate mit aPlay
+- Ort der JSON-Konfigurationsdatei (aktuell nur `--config <Pfad>`)
+- Endpunkte für ZIP-Paket und Projekt-Export, CSV-Format (Kodierung, Trennzeichen)
+- Metriken zu Ringaufnahme, Schreib-Thread, Puffer, freiem Speicher (V7); Namen der CPU-/
+  RAM-/Schreibpuffer-Anzeige (8.3)
+- Kanalreihenfolge von 5.1.4 und 7.1.4 (2.1); iXML-Feldnamen für Ambisonics
+- Downmix: Preset-JSON-Aufbau und Präfix der Pfade `/downmix` (8.1), Downmix von
+  Ambisonics, 4.0 Quadro im Preset
+- Überschreiben: Verhalten bei mehreren betroffenen Clips (3.3)
+- Durchschleifen: Latenz und Umschalten während der Aufnahme (3.4)
+- Schutz guter Takes bei gemischtem Clip-Status (5.1)
+- Lernen: Ablage der Zuordnungen, Abgleich mit aPlay, Benutzen im Show-Modus (6.7)
+- Export: Drosselung (9.2), Dateinamen bei doppelten Markernamen (9.1)
+- Handbuch: Ablage der Dateien (13.1)
+
+Vorschlag, noch nicht entschieden:
+
+- **Kanal-Delay-Konzept** (3.5): Delay in Samples pro Kanal als Metadatum. Offene Fragen in
+  3.5. Es ist getrennt von der Anzeige-Verzögerung (8.1.1), die entschieden ist.
+- Standardwert 100 ms der Anzeige-Verzögerung und deren automatische Messung (8.1.1)
+- Ringaufnahme pro Gruppe statt für die ganze Aufnahme (3.1)
+- Shuttle Pro über Tastenzuordnung oder WebHID (6.3)
+- Leistungssumme für mehrere gewählte Einzelkanäle im Mithören (8.1)
+- Zwei Hörarten live und Datei (8.1)
+
+Sonstiges:
+
+- Inhalt der Plattform-Verträge V1-V14: übernommen in IMPLEMENTATION_PLAN.md

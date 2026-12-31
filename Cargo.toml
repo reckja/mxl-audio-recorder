@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/arec", "crates/arec-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/reckja/mxl-audio-recorder"
+rust-version = "1.80"
+
+[workspace.dependencies]
+arec-core = { path = "crates/arec-core", version = "0.1.0" }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+serde_json = "1"
+tower = { version = "0.5", features = ["util"] }

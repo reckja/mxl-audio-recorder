@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+.env
+*.local.json
+.DS_Store
+node_modules/
+/web/node_modules/
+/web/dist/

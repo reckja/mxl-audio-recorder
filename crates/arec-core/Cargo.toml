@@ -1,0 +1,16 @@
+[package]
+name = "arec-core"
+description = "aRec core library: configuration, HTTP surface, (later) engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tower.workspace = true

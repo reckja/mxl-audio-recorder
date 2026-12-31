@@ -1,0 +1,448 @@
+//! Configuration: environment variables > optional JSON file > defaults.
+//!
+//! Empty environment values count as unset. JSON file keys are the same names
+//! as the environment variables; unknown keys are rejected.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// All known setting names (env var names == JSON keys).
+pub const KEYS: &[&str] = &[
+    "STATE_DIR",
+    "LIBRARY_DIR",
+    "WEB_PORT",
+    "NMOS_PORT",
+    "NMOS_SEED",
+    "NMOS_LABEL",
+    "NMOS_TAGS",
+    "NMOS_HOST_ADDRESS",
+    "NMOS_REGISTRY_ADDRESS",
+    "NMOS_REGISTRY_PORT",
+    "NMOS_QUERY_ADDRESS",
+    "NMOS_QUERY_PORT",
+    "NMOS_DNS_SD",
+    "MXL_DOMAIN_SCAN_PATH",
+    "MXL_OUTPUT_DOMAIN_DIR",
+    "MXL_OUTPUT_DOMAIN_ID",
+    "MXL_HISTORY_DURATION_NS",
+    "MXL_CLEANUP_ON_EXIT",
+    "SHUTDOWN_TIMEOUT_S",
+    "RECORDER_RT_PRIORITY",
+    "API_TOKEN",
+    "WIDGET_FRAME_ANCESTORS",
+];
+
+/// Placeholder web port, TODO_ final value.
+pub const DEFAULT_WEB_PORT: u16 = 8090;
+/// Highest allowed SCHED_FIFO priority for the recorder thread.
+pub const MAX_RT_PRIORITY: u8 = 49;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub key: String,
+    pub message: String,
+}
+
+impl ConfigError {
+    pub fn new(key: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid configuration: {}: {}", self.key, self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// A secret that never prints its value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+impl fmt::Display for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub state_dir: PathBuf,
+    pub library_dir: PathBuf,
+    pub web_port: u16,
+    pub nmos_port: Option<u16>,
+    pub nmos_seed: Option<String>,
+    pub nmos_label: Option<String>,
+    pub nmos_tags: serde_json::Map<String, serde_json::Value>,
+    pub nmos_host_address: Option<String>,
+    pub nmos_registry_address: Option<String>,
+    pub nmos_registry_port: Option<u16>,
+    pub nmos_query_address: Option<String>,
+    pub nmos_query_port: Option<u16>,
+    pub nmos_dns_sd: bool,
+    pub mxl_domain_scan_path: PathBuf,
+    pub mxl_output_domain_dir: Option<PathBuf>,
+    pub mxl_output_domain_id: Option<String>,
+    pub mxl_history_duration_ns: u64,
+    pub mxl_cleanup_on_exit: bool,
+    pub shutdown_timeout_s: u64,
+    /// `None` = off.
+    pub recorder_rt_priority: Option<u8>,
+    pub api_token: Option<Secret>,
+    pub widget_frame_ancestors: String,
+}
+
+impl Settings {
+    /// Load from the process environment and an optional JSON file.
+    pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
+        let file_map = match file {
+            Some(p) => Some(read_file(p)?),
+            None => None,
+        };
+        Self::from_sources(|k| std::env::var(k).ok(), file_map.as_ref())
+    }
+
+    /// Pure resolution: `env` > `file` > defaults.
+    pub fn from_sources(
+        env: impl Fn(&str) -> Option<String>,
+        file: Option<&HashMap<String, String>>,
+    ) -> Result<Self, ConfigError> {
+        if let Some(f) = file {
+            let mut unknown: Vec<&String> =
+                f.keys().filter(|k| !KEYS.contains(&k.as_str())).collect();
+            unknown.sort();
+            if let Some(k) = unknown.first() {
+                return Err(ConfigError::new(
+                    k.as_str(),
+                    "unknown setting in config file",
+                ));
+            }
+        }
+        let get = |k: &str| -> Option<String> {
+            env(k).filter(|v| !v.is_empty()).or_else(|| {
+                file.and_then(|f| f.get(k))
+                    .filter(|v| !v.is_empty())
+                    .cloned()
+            })
+        };
+
+        let nmos_tags = match get("NMOS_TAGS") {
+            None => serde_json::Map::new(),
+            Some(v) => parse_tags(&v).map_err(|m| ConfigError::new("NMOS_TAGS", m))?,
+        };
+
+        Ok(Settings {
+            state_dir: path(&get, "STATE_DIR")?.unwrap_or_else(|| "/config".into()),
+            library_dir: path(&get, "LIBRARY_DIR")?.unwrap_or_else(|| "/data/library".into()),
+            web_port: port(&get, "WEB_PORT")?.unwrap_or(DEFAULT_WEB_PORT),
+            nmos_port: port(&get, "NMOS_PORT")?,
+            nmos_seed: text(&get, "NMOS_SEED")?,
+            nmos_label: text(&get, "NMOS_LABEL")?,
+            nmos_tags,
+            nmos_host_address: text(&get, "NMOS_HOST_ADDRESS")?,
+            nmos_registry_address: text(&get, "NMOS_REGISTRY_ADDRESS")?,
+            nmos_registry_port: port(&get, "NMOS_REGISTRY_PORT")?,
+            nmos_query_address: text(&get, "NMOS_QUERY_ADDRESS")?,
+            nmos_query_port: port(&get, "NMOS_QUERY_PORT")?,
+            nmos_dns_sd: boolean(&get, "NMOS_DNS_SD")?.unwrap_or(false),
+            mxl_domain_scan_path: path(&get, "MXL_DOMAIN_SCAN_PATH")?
+                .unwrap_or_else(|| "/Volumes/mxl".into()),
+            mxl_output_domain_dir: path(&get, "MXL_OUTPUT_DOMAIN_DIR")?,
+            mxl_output_domain_id: text(&get, "MXL_OUTPUT_DOMAIN_ID")?,
+            mxl_history_duration_ns: unsigned(&get, "MXL_HISTORY_DURATION_NS")?
+                .unwrap_or(200_000_000),
+            mxl_cleanup_on_exit: boolean(&get, "MXL_CLEANUP_ON_EXIT")?.unwrap_or(false),
+            shutdown_timeout_s: match unsigned(&get, "SHUTDOWN_TIMEOUT_S")? {
+                Some(0) => {
+                    return Err(ConfigError::new("SHUTDOWN_TIMEOUT_S", "must be at least 1"))
+                }
+                Some(v) => v,
+                None => 10,
+            },
+            recorder_rt_priority: rt_priority(&get)?,
+            api_token: text(&get, "API_TOKEN")?.map(Secret),
+            widget_frame_ancestors: text(&get, "WIDGET_FRAME_ANCESTORS")?
+                .unwrap_or_else(|| "'self'".into()),
+        })
+    }
+}
+
+fn read_file(p: &Path) -> Result<HashMap<String, String>, ConfigError> {
+    let name = "config file";
+    let raw = std::fs::read_to_string(p)
+        .map_err(|e| ConfigError::new(name, format!("cannot read {}: {e}", p.display())))?;
+    let v: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|e| ConfigError::new(name, format!("{}: not valid JSON: {e}", p.display())))?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| ConfigError::new(name, "top level must be a JSON object"))?;
+    let mut out = HashMap::new();
+    for (k, v) in obj {
+        let s = match v {
+            serde_json::Value::Null => continue,
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Object(_) => v.to_string(),
+            serde_json::Value::Array(_) => {
+                return Err(ConfigError::new(k.as_str(), "arrays are not allowed here"))
+            }
+        };
+        out.insert(k.clone(), s);
+    }
+    Ok(out)
+}
+
+type Getter<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn text(get: Getter, key: &str) -> Result<Option<String>, ConfigError> {
+    match get(key) {
+        None => Ok(None),
+        Some(v) if v.trim() != v => Err(ConfigError::new(key, "leading/trailing whitespace")),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+fn path(get: Getter, key: &str) -> Result<Option<PathBuf>, ConfigError> {
+    Ok(text(get, key)?.map(PathBuf::from))
+}
+
+fn port(get: Getter, key: &str) -> Result<Option<u16>, ConfigError> {
+    match get(key) {
+        None => Ok(None),
+        Some(v) => match v.parse::<u16>() {
+            Ok(p) if p > 0 => Ok(Some(p)),
+            _ => Err(ConfigError::new(
+                key,
+                format!("'{v}' is not a port (1-65535)"),
+            )),
+        },
+    }
+}
+
+fn unsigned(get: Getter, key: &str) -> Result<Option<u64>, ConfigError> {
+    match get(key) {
+        None => Ok(None),
+        Some(v) => v
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| ConfigError::new(key, format!("'{v}' is not a non-negative integer"))),
+    }
+}
+
+fn boolean(get: Getter, key: &str) -> Result<Option<bool>, ConfigError> {
+    match get(key) {
+        None => Ok(None),
+        Some(v) => match v.to_ascii_lowercase().as_str() {
+            "true" | "1" => Ok(Some(true)),
+            "false" | "0" => Ok(Some(false)),
+            _ => Err(ConfigError::new(
+                key,
+                format!("'{v}' is not a boolean (true/false/1/0)"),
+            )),
+        },
+    }
+}
+
+fn rt_priority(get: Getter) -> Result<Option<u8>, ConfigError> {
+    let key = "RECORDER_RT_PRIORITY";
+    match get(key) {
+        None => Ok(None),
+        Some(v) if v.eq_ignore_ascii_case("off") => Ok(None),
+        Some(v) => match v.parse::<u8>() {
+            Ok(p) if (1..=MAX_RT_PRIORITY).contains(&p) => Ok(Some(p)),
+            _ => Err(ConfigError::new(
+                key,
+                format!("'{v}' is not 'off' or an integer 1-{MAX_RT_PRIORITY}"),
+            )),
+        },
+    }
+}
+
+/// NMOS tags: JSON object mapping string -> array of strings.
+fn parse_tags(v: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(v).map_err(|e| format!("not valid JSON: {e}"))?;
+    let obj = val.as_object().ok_or("must be a JSON object")?;
+    for (k, vals) in obj {
+        let ok = vals
+            .as_array()
+            .map(|a| a.iter().all(|x| x.is_string()))
+            .unwrap_or(false);
+        if !ok {
+            return Err(format!("tag '{k}' must map to an array of strings"));
+        }
+    }
+    Ok(obj.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    fn file(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn defaults() {
+        let s = Settings::from_sources(env(&[]), None).unwrap();
+        assert_eq!(s.state_dir, PathBuf::from("/config"));
+        assert_eq!(s.library_dir, PathBuf::from("/data/library"));
+        assert_eq!(s.web_port, 8090);
+        assert_eq!(s.nmos_port, None);
+        assert!(s.nmos_tags.is_empty());
+        assert!(!s.nmos_dns_sd);
+        assert_eq!(s.mxl_domain_scan_path, PathBuf::from("/Volumes/mxl"));
+        assert_eq!(s.mxl_history_duration_ns, 200_000_000);
+        assert!(!s.mxl_cleanup_on_exit);
+        assert_eq!(s.shutdown_timeout_s, 10);
+        assert_eq!(s.recorder_rt_priority, None);
+        assert!(s.api_token.is_none());
+        assert_eq!(s.widget_frame_ancestors, "'self'");
+    }
+
+    #[test]
+    fn env_beats_file_beats_default() {
+        let f = file(&[("WEB_PORT", "9000"), ("SHUTDOWN_TIMEOUT_S", "20")]);
+        let s = Settings::from_sources(env(&[("WEB_PORT", "9100")]), Some(&f)).unwrap();
+        assert_eq!(s.web_port, 9100);
+        assert_eq!(s.shutdown_timeout_s, 20);
+        assert_eq!(s.state_dir, PathBuf::from("/config"));
+    }
+
+    #[test]
+    fn empty_env_counts_as_unset() {
+        let f = file(&[("WEB_PORT", "9000")]);
+        let s = Settings::from_sources(env(&[("WEB_PORT", "")]), Some(&f)).unwrap();
+        assert_eq!(s.web_port, 9000);
+    }
+
+    #[test]
+    fn parses_all_types() {
+        let s = Settings::from_sources(
+            env(&[
+                ("NMOS_PORT", "8080"),
+                ("NMOS_DNS_SD", "TRUE"),
+                ("MXL_CLEANUP_ON_EXIT", "1"),
+                ("RECORDER_RT_PRIORITY", "49"),
+                ("NMOS_TAGS", r#"{"a":["b"]}"#),
+                ("API_TOKEN", "s3cret"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.nmos_port, Some(8080));
+        assert!(s.nmos_dns_sd && s.mxl_cleanup_on_exit);
+        assert_eq!(s.recorder_rt_priority, Some(49));
+        assert_eq!(s.nmos_tags.len(), 1);
+        assert_eq!(s.api_token.as_ref().unwrap().expose(), "s3cret");
+    }
+
+    #[test]
+    fn rt_priority_off_and_bounds() {
+        let ok = |v| Settings::from_sources(env(&[("RECORDER_RT_PRIORITY", v)]), None);
+        assert_eq!(ok("off").unwrap().recorder_rt_priority, None);
+        assert_eq!(ok("1").unwrap().recorder_rt_priority, Some(1));
+        assert!(ok("0").is_err());
+        assert!(ok("50").is_err());
+        assert!(ok("high").is_err());
+    }
+
+    #[test]
+    fn invalid_values_are_rejected_with_key() {
+        for (k, v) in [
+            ("WEB_PORT", "0"),
+            ("WEB_PORT", "70000"),
+            ("WEB_PORT", "abc"),
+            ("NMOS_DNS_SD", "maybe"),
+            ("MXL_HISTORY_DURATION_NS", "-1"),
+            ("SHUTDOWN_TIMEOUT_S", "0"),
+            ("NMOS_TAGS", "[1]"),
+            ("NMOS_TAGS", r#"{"a":"b"}"#),
+            ("NMOS_TAGS", "{"),
+            ("STATE_DIR", " /x"),
+        ] {
+            let e = Settings::from_sources(env(&[(k, v)]), None).unwrap_err();
+            assert_eq!(e.key, k, "{k}={v}");
+            assert!(e.to_string().contains(k));
+        }
+    }
+
+    #[test]
+    fn invalid_file_value_is_rejected() {
+        let f = file(&[("NMOS_PORT", "x")]);
+        assert!(Settings::from_sources(env(&[]), Some(&f)).is_err());
+    }
+
+    #[test]
+    fn unknown_file_key_is_rejected() {
+        let f = file(&[("NOPE", "1")]);
+        let e = Settings::from_sources(env(&[]), Some(&f)).unwrap_err();
+        assert_eq!(e.key, "NOPE");
+    }
+
+    #[test]
+    fn api_token_never_in_debug_or_display() {
+        let s = Settings::from_sources(env(&[("API_TOKEN", "topsecret")]), None).unwrap();
+        assert!(!format!("{s:?}").contains("topsecret"));
+        assert!(!format!("{}", s.api_token.as_ref().unwrap()).contains("topsecret"));
+    }
+
+    #[test]
+    fn config_error_maps_to_exit_78() {
+        let e = Settings::from_sources(env(&[("WEB_PORT", "x")]), None).unwrap_err();
+        assert_eq!(crate::AppError::from(e).exit_code(), 78);
+    }
+
+    #[test]
+    fn json_file_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("arec-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("c.json");
+        std::fs::write(
+            &p,
+            r#"{"WEB_PORT": 9001, "NMOS_DNS_SD": true, "NMOS_TAGS": {"x":["y"]}, "NMOS_LABEL": null}"#,
+        )
+        .unwrap();
+        let m = read_file(&p).unwrap();
+        let s = Settings::from_sources(env(&[]), Some(&m)).unwrap();
+        assert_eq!(s.web_port, 9001);
+        assert!(s.nmos_dns_sd);
+        assert_eq!(s.nmos_tags.len(), 1);
+        assert_eq!(s.nmos_label, None);
+        std::fs::write(&p, "[1]").unwrap();
+        assert!(read_file(&p).is_err());
+        assert!(read_file(&dir.join("missing.json")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

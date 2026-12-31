@@ -1,0 +1,53 @@
+# Example only. Image name is the real one; ports and volumes are placeholders (TODO_).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: arec
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: arec
+  template:
+    metadata:
+      labels:
+        app: arec
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: arec
+          image: ghcr.io/reckja/mxl-audio-recorder:0.1.0
+          ports:
+            - name: web
+              containerPort: 8090 # TODO_ final WEB_PORT
+          env:
+            - name: WEB_PORT
+              value: "8090"
+            - name: NMOS_REGISTRY_ADDRESS
+              value: "192.0.2.10"
+            # API_TOKEN: reference a Secret, never inline.
+          livenessProbe:
+            httpGet: { path: /livez, port: web }
+          readinessProbe:
+            httpGet: { path: /readyz, port: web }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: config, mountPath: /config }
+            - { name: library, mountPath: /data/library }
+            # TODO_ MXL domain mount (shared memory/hostPath), depends on MXL deployment.
+      terminationGracePeriodSeconds: 15
+      volumes:
+        - name: config
+          emptyDir: {}
+        - name: library
+          emptyDir: {}

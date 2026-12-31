@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes are documented here. Format based on Keep a Changelog;
+versioning follows SemVer.
+
+## [Unreleased]
+
+### Documentation
+- `docs/`: table of contents, concepts, architecture (with Mermaid diagrams), user guide for
+  the web UI, configuration reference, development guide and roadmap, in English. The
+  specification stays German and is linked.
+
+### Added
+- Project scaffold: Cargo workspace (`arec`, `arec-core`), configuration
+  (env > JSON file > default, exit code 78 on invalid values), HTTP server with
+  `/livez`, `/readyz`, `/metrics`, graceful shutdown (exit 143), port bind failure
+  (exit 75), Dockerfile, CI workflows, example deployment manifests.
+- UI prototype in `web/` (React 19, single `dist/index.html`) built on
+  [audio-ui](https://github.com/ouestlabs/audio-ui) by Ouest Labs (MIT), vendored
+  under `web/src/vendor/audio-ui/` (one file modified, noted in its header). It simulates
+  tracks and groups, clip selection (click, Shift, Ctrl/Cmd, rectangle), undo/redo,
+  editable shortcuts, project JSON/ZIP, formats up to 7.1.4 including 3.0, ring
+  recording and CSV track names, without a backend. Third-party notice in
+  `THIRD_PARTY_NOTICES.md` and `web/THIRD_PARTY_LICENSES/`.
+- SPECIFICATION.md: new normative sections from the prototype round (terms and edit
+  levels group/block/channel, selection and move rules, undo and shortcuts, track
+  management and CSV names, vertical meters, take naming and take automation, markers,
+  ring recording, project export, deviations from audio-ui), WebRTC listening
+  (Opus, MediaMTX, WHEP; proposal) and the base facts (receiver and sender per track,
+  timecode receiver with LTC first, clock = sample index on the platform clock, one mono
+  file per channel, multichannel BWF/RF64 export, non-destructive editing, edit/show mode).
+- IMPLEMENTATION_PLAN.md: rule texts, status and evidence for platform contract V1-V14
+  (all currently "Luecke", partly touched: V1, V6, V7, V8, V12); milestones for the new
+  UI features.
+
+- SPECIFICATION.md (round 3 decisions, 31 Dec 2026): monitoring downmix from 3.0 up
+  (BS.775, listening branch only, recording stays discrete, soft limiter, mixer preset format,
+  `/downmix` API), per-session monitor selection without level/pan, display delay for
+  monitoring (modes automatic/on/off, default 100 ms is a proposal), new formats (7.1, 4.0
+  quad, first-order Ambisonics AmbiX), channel order table, pass-through per track, key R
+  guard, overwrite, loop and range gain/fades, clip good/bad status, take back from library,
+  cut cursor during recording (edit mode), export dialog and export during recording (edit
+  mode, throttled), learn mode, language and theme, manual, CPU/RAM display, panel and list
+  widths. Section 3.5 (per-channel delay compensation) is a proposal only; open points
+  consolidated in section 15.
+- IMPLEMENTATION_PLAN.md: round 3 items sorted into milestones 5-7, 10, 11, 13 and new
+  milestones 14-16; acceptance is now milestone 17. V1-V14 table unchanged.
+
+### Changed
+- SPECIFICATION.md 8.1: the former rule "no downmix of multichannel blocks to stereo" is
+  reversed (downmix from 3.0 up, monitoring only). "Hörweg" is called "Mithören" in the UI.
+- SPECIFICATION.md: the lock "editing during recording" applies in show mode only; export is
+  edit mode only.
+- SPECIFICATION.md: milestone numbers renumbered (timecode 9, WebRTC 10, export 11);
+  Undo/Redo is no longer open (details TODO_); Show mode locks ring recording, marker
+  deletion and format changes.
+- README.md: status note mentions the UI prototype.
