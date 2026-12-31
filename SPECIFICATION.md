@@ -356,9 +356,47 @@ Spezifikation darf Abhören und Hörweg sagen.
 - Einstellungsnamen wie bei Mixer und aPlay (Vorschlag, noch nicht in der Konfiguration
   umgesetzt): `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
   `MEDIAMTX_API_URL`, `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_ICE_UDP_PORT`,
-  `MEDIAMTX_BIN`. Pfad-Präfix zum Beispiel `stack/audio-recorder` (Vorschlag). Default-Ports:
-  TODO_; sie MÜSSEN sich von denen von aPlay (8964/8609/8209) und vom Mixer unterscheiden.
-- Offen: ICE-Port und TURN, gemeinsames Crate mit aPlay.
+  `MEDIAMTX_BIN`. Davon sind `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
+  `MEDIAMTX_ICE_UDP_PORT` und `PREVIEW_PATH_PREFIX` bereits in der Konfiguration umgesetzt
+  (Abschnitt 11). Default-Ports des eingebauten MediaMTX: **8974/8619/8219**; sie
+  unterscheiden sich von denen von aPlay (8964/8609/8209) und vom Mixer. Pfad-Präfix
+  `stack/audio-recorder`. (Entscheidung von Jan, 31.12.2026; Hinweis: gegen die echte Port-Übersicht des Stacks prüfen, sobald vorhanden.)
+- **MXL braucht keinen Port**, nur Pfade (Domain-Verzeichnisse). Ports gibt es nur für HTTP,
+  NMOS und das Mithören.
+- **Betrieb auf der Plattform** (Quelle: Projektdokument zu Ports, Backend, MXL, NMOS und
+  WebRTC; aPlay läuft so, das Hören funktioniert): Der Recorder übernimmt denselben Weg wie
+  aPlay, mit gleichen Variablen und dem **gemeinsamen MediaMTX** des Stacks.
+  - Im Stack belegte Plattformwerte des gemeinsamen MediaMTX: RTSP **8554**, WHEP **8889**,
+    ICE-UDP **8189**. Die API des MediaMTX liegt **nur auf localhost** (9997).
+  - Variablen: `PREVIEW_PUBLISH_URL` (RTSP-Ziel), `PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL`
+    (localhost, 9997) und `PREVIEW_PATH_PREFIX`. Beispielwerte und Defaults der drei URLs: TODO_.
+  - **Nur der Pfad-Präfix trennt die Programme** im gemeinsamen MediaMTX; der UDP-Port bleibt
+    derselbe, daher ist keine neue Freigabe nötig.
+  - Die **eingebauten MediaMTX-Ports** (`MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
+    `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN`) gelten **nur im Einzelbetrieb** mit eigenem
+    MediaMTX-Kindprozess.
+  - **WHEP-Anfragen gehen an den eigenen Web-Port** des Recorders:
+    `POST /api/v1/whep/<Pfad>`. Antwort **404**, bis der Strom da ist, **503** ohne
+    MediaMTX.
+  - **UDP-ICE läuft nicht durch die Ingress**; der Browser muss den ICE-UDP-Port des MediaMTX
+    direkt erreichen.
+  - `NMOS_HOST_ADDRESS` ist beim **eingebauten** MediaMTX zugleich die ICE-Adresse.
+- **Ports des Recorders** (Entscheidung von Jan, 31.12.2026; Hinweis: gegen die echte Port-Übersicht des Stacks prüfen, sobald vorhanden): `WEB_PORT` **8210**, `NMOS_PORT` **3362**
+  (NMOS-WebSocket 3363), eingebauter MediaMTX RTSP/WHEP/ICE **8974/8619/8219**,
+  `PREVIEW_PATH_PREFIX` `stack/audio-recorder`. Zur Einordnung (nur Beleg): aPlay Web 8200
+  und NMOS 3352, Mixer Web 8190 und NMOS 3342.
+- **Netzfreigaben**:
+
+  | Richtung | Ziel | Port | Zweck |
+  |---|---|---|---|
+  | Eingang über Ingress | Recorder | TCP `WEB_PORT` | Oberfläche, API, WHEP |
+  | Intern | Recorder | `NMOS_PORT` und `NMOS_PORT`+1 | NMOS-API und WebSocket |
+  | Ausgehend | NMOS-Registry und Query | `NMOS_REGISTRY_PORT`, `NMOS_QUERY_PORT` | Registrierung, Abfrage |
+  | Ausgehend | gemeinsamer MediaMTX | RTSP (8554), API (9997, localhost) | Publish, Pfadverwaltung |
+  | Browser zu MediaMTX | gemeinsamer MediaMTX | UDP ICE (8189) | WebRTC-Audio |
+
+- Offen: ICE-Port und TURN, gemeinsames Crate mit aPlay, und die Prüfung der Ports gegen die
+  echte Port-Übersicht des Stacks (welche Port-Paare wirklich frei sind).
 - Quellenangabe: Wird Code aus dem MXL Audio Mixer (MIT) übernommen, gehört er in
   THIRD_PARTY_NOTICES.md. Das ist noch nicht geschehen.
 - Prototyp: Mithören steht standardmässig auf **"noch nicht aktiv (Vorschau)"**, es kommt
@@ -454,8 +492,10 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 |---|---|
 | STATE_DIR | /config |
 | LIBRARY_DIR | /data/library |
-| WEB_PORT | 8090 (Platzhalter, TODO_ endgültiger Wert) |
-| NMOS_PORT | TODO_ |
+| WEB_PORT | 8210 (Entscheidung von Jan, 31.12.2026; gegen die Port-Übersicht des Stacks prüfen) |
+| NMOS_PORT | 3362 (NMOS-WebSocket auf `NMOS_PORT`+1 = 3363; Entscheidung von Jan, 31.12.2026) |
+| MEDIAMTX_RTSP_PORT, MEDIAMTX_WHEP_PORT, MEDIAMTX_ICE_UDP_PORT | 8974, 8619, 8219 (nur eingebauter MediaMTX; Entscheidung von Jan, 31.12.2026) |
+| PREVIEW_PATH_PREFIX | stack/audio-recorder (Entscheidung von Jan, 31.12.2026) |
 | NMOS_SEED, NMOS_LABEL | nicht gesetzt |
 | NMOS_TAGS | {} (JSON-Objekt: String auf Array von Strings) |
 | NMOS_HOST_ADDRESS | nicht gesetzt |
@@ -471,8 +511,9 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | API_TOKEN | nicht gesetzt; DARF NIE geloggt werden |
 | WIDGET_FRAME_ANCESTORS | 'self' |
 
-Die WebRTC-Einstellungen (`PREVIEW_*`, `MEDIAMTX_*`, Abschnitt 8.1) sind Vorschlag und
-stehen noch nicht in dieser Tabelle.
+Die übrigen WebRTC-Einstellungen (`PREVIEW_PUBLISH_URL`, `PREVIEW_WHEP_URL`,
+`MEDIAMTX_API_URL`, `MEDIAMTX_BIN`, Abschnitt 8.1) sind Vorschlag und stehen noch nicht in
+dieser Tabelle (Standardwerte TODO_).
 
 Einstellungen für Ringaufnahme, Take-Automatik, Tastaturkürzel, Zeilenhöhe, Lern-Zuordnungen,
 Sprache, Farbschema, Breite von Spurliste und Seitenpanel, Anzeige-Verzögerung sind
@@ -534,9 +575,9 @@ Exit-Code 143.
 
 Technisch offen (`TODO_`):
 
-- endgültiger WEB_PORT, NMOS_PORT
+- Ports (8210, 3362, 8974/8619/8219) gegen die echte Port-Übersicht des Stacks prüfen
 - Format der Rohaufnahmen, Undo-Tiefe und -Persistenz, Timecode-Quellen und Framerate
-- WebRTC: Default-Ports, ICE-Port und TURN, gemeinsames Crate mit aPlay
+- WebRTC: Standardwerte der URLs, ICE-Port und TURN, gemeinsames Crate mit aPlay
 - Ort der JSON-Konfigurationsdatei (aktuell nur `--config <Pfad>`)
 - Endpunkte für ZIP-Paket und Projekt-Export, CSV-Format (Kodierung, Trennzeichen)
 - Metriken zu Ringaufnahme, Schreib-Thread, Puffer, freiem Speicher (V7); Namen der CPU-/

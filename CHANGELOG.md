@@ -9,8 +9,15 @@ versioning follows SemVer.
 - `docs/`: table of contents, concepts, architecture (with Mermaid diagrams), user guide for
   the web UI, configuration reference, development guide and roadmap, in English. The
   specification stays German and is linked.
+- Platform operation of the WebRTC path: shared MediaMTX (RTSP 8554, WHEP 8889, ICE UDP 8189,
+  API on localhost 9997), variables, WHEP via own web port, network openings table, MXL needs
+  no port; in SPECIFICATION.md, `docs/configuration.md`, `docs/architecture.md`,
+  `docs/roadmap.md`. Open: check ports against the real port overview.
 
 ### Added
+- Settings `MEDIAMTX_RTSP_PORT` (8974), `MEDIAMTX_WHEP_PORT` (8619),
+  `MEDIAMTX_ICE_UDP_PORT` (8219), `PREVIEW_PATH_PREFIX` (`stack/audio-recorder`): parsed and
+  validated, tests added (decision by Jan, 31 Dec 2026).
 - Project scaffold: Cargo workspace (`arec`, `arec-core`), configuration
   (env > JSON file > default, exit code 78 on invalid values), HTTP server with
   `/livez`, `/readyz`, `/metrics`, graceful shutdown (exit 143), port bind failure
@@ -47,6 +54,10 @@ versioning follows SemVer.
   milestones 14-16; acceptance is now milestone 17. V1-V14 table unchanged.
 
 ### Changed
+- Port defaults (decision by Jan, 31 Dec 2026; to be checked against the real port overview
+  of the stack): `WEB_PORT` 8210 (was placeholder 8090), `NMOS_PORT` 3362 (was unset, now
+  `u16`, NMOS WebSocket 3363). Example Kubernetes manifest and Dockerfile `EXPOSE` follow.
+  Exit code 75 on a port that cannot be bound is unchanged.
 - SPECIFICATION.md 8.1: the former rule "no downmix of multichannel blocks to stereo" is
   reversed (downmix from 3.0 up, monitoring only). "Hörweg" is called "Mithören" in the UI.
 - SPECIFICATION.md: the lock "editing during recording" applies in show mode only; export is

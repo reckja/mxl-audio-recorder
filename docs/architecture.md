@@ -123,8 +123,17 @@ Details from the specification:
 - Two listening sources (proposal): live inputs, and recorded files.
 - The setting names `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
   `MEDIAMTX_API_URL`, `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
-  `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN` are a proposal and **not implemented**. Default
-  ports are `TODO_`; they must differ from those of aPlay and the mixer.
+  `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN` are a proposal in the specification. Of these, the
+  three ports and `PREVIEW_PATH_PREFIX` are parsed with defaults 8974, 8619, 8219 and
+  `stack/audio-recorder` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available); they differ from those of aPlay and the mixer. The rest is
+  **not implemented**.
+- On the platform the recorder uses the shared MediaMTX of the stack like aPlay (RTSP 8554,
+  WHEP 8889, ICE UDP 8189 as platform values; API on localhost 9997). Only
+  `PREVIEW_PATH_PREFIX` separates the programs. The built-in MediaMTX ports apply only in
+  stand-alone operation.
+- The browser sends WHEP requests to the recorder's own web port
+  (`POST /api/v1/whep/<path>`; 404 until the stream exists, 503 without MediaMTX). UDP ICE
+  does not pass through the ingress. MXL needs no port, only paths.
 - Open: ICE port and TURN, a shared crate with aPlay.
 - The downmix is configurable by preset through `GET /downmix`, `PUT /downmix`,
   `DELETE /downmix` and `GET /downmix/reference`. Path prefix and authentication: `TODO_`.

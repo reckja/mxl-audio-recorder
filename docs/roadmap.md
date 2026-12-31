@@ -72,9 +72,9 @@ Status from the implementation plan at milestone 0; each is a gap.
 
 Technical, still `TODO_`:
 
-- Final `WEB_PORT` and `NMOS_PORT`.
+- Ports (`WEB_PORT` 8210, `NMOS_PORT` 3362, MediaMTX 8974/8619/8219): decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available.
 - Raw recording format; undo depth and persistence; timecode sources and frame rate.
-- WebRTC: default ports, ICE port and TURN, shared crate with aPlay.
+- WebRTC: defaults of the URL settings, ICE port and TURN, shared crate with aPlay.
 - Location of the JSON configuration file (today only `--config <path>`).
 - Endpoints for the ZIP package and project export; CSV format (encoding, separator).
 - Metrics for ring recording, writer thread, buffer and free space (V7); names of the CPU,

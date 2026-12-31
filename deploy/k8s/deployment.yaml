@@ -25,10 +25,10 @@ spec:
           image: ghcr.io/reckja/mxl-audio-recorder:0.1.0
           ports:
             - name: web
-              containerPort: 8090 # TODO_ final WEB_PORT
+              containerPort: 8210 # WEB_PORT (decision by Jan, 31 Dec 2026)
           env:
             - name: WEB_PORT
-              value: "8090"
+              value: "8210"
             - name: NMOS_REGISTRY_ADDRESS
               value: "192.0.2.10"
             # API_TOKEN: reference a Secret, never inline.

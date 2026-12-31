@@ -22,7 +22,7 @@ Example file (placeholder values):
 
 ```json
 {
-  "WEB_PORT": 8090,
+  "WEB_PORT": 8210,
   "NMOS_LABEL": "aRec example",
   "NMOS_REGISTRY_ADDRESS": "192.0.2.10",
   "SHUTDOWN_TIMEOUT_S": 10
@@ -47,8 +47,12 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 |---|---|---|---|
 | `STATE_DIR` | `/config` | text | Parsed only. Will hold state (edit list and so on) |
 | `LIBRARY_DIR` | `/data/library` | text | Parsed only. Will hold the recordings (takes) |
-| `WEB_PORT` | `8090` (placeholder, final value `TODO_`) | integer 1 to 65535 | Port of the HTTP server (binds `0.0.0.0`) |
-| `NMOS_PORT` | `TODO_` (unset) | integer 1 to 65535 | Parsed only. The NMOS WebSocket is planned on `NMOS_PORT` + 1 |
+| `WEB_PORT` | `8210` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available) | integer 1 to 65535 | Port of the HTTP server (binds `0.0.0.0`) |
+| `NMOS_PORT` | `3362` | integer 1 to 65535 | Parsed only. The NMOS WebSocket is planned on `NMOS_PORT` + 1 (3363) |
+| `MEDIAMTX_RTSP_PORT` | `8974` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
+| `MEDIAMTX_WHEP_PORT` | `8619` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
+| `MEDIAMTX_ICE_UDP_PORT` | `8219` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
+| `PREVIEW_PATH_PREFIX` | `stack/audio-recorder` | text | Parsed only. Path prefix on MediaMTX; the only thing that separates programs on a shared MediaMTX |
 | `NMOS_SEED` | not set | text | Parsed only. Will derive all NMOS IDs deterministically |
 | `NMOS_LABEL` | not set | text | Parsed only |
 | `NMOS_TAGS` | `{}` | JSON object, string to array of strings | Parsed only |
@@ -68,14 +72,49 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 | `API_TOKEN` | not set | text | Parsed only. **Never logged** (printed as `<redacted>`). Authentication method `TODO_` |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` | text (not validated yet) | Parsed only. Planned: CSP `frame-ancestors` |
 
-### Proposed WebRTC settings (not implemented)
+### WebRTC settings
 
-`PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL`,
-`MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN` are a
-proposal in specification section 8.1. They are **not** in the settings table and not
-accepted by the code: a JSON file that contains them is rejected as unknown. Default
-ports are `TODO_` and must differ from those of aPlay and the mixer. The path prefix
-`stack/audio-recorder` is a proposal.
+`MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_ICE_UDP_PORT` and
+`PREVIEW_PATH_PREFIX` are in the settings table above (defaults: decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available).
+`PREVIEW_PUBLISH_URL`, `PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL` and `MEDIAMTX_BIN` are still a
+proposal in specification section 8.1: they are **not** accepted by the code (a JSON file
+that contains them is rejected as unknown) and their defaults are `TODO_`.
+
+**Operation on the platform.** The recorder takes the same route as aPlay: same variables,
+the shared MediaMTX of the stack, only its own path prefix.
+
+| Setting | Meaning on the platform |
+|---|---|
+| `PREVIEW_PUBLISH_URL` | RTSP target on the shared MediaMTX (platform value: port 8554) |
+| `PREVIEW_WHEP_URL` | WHEP base of the shared MediaMTX (platform value: port 8889) |
+| `MEDIAMTX_API_URL` | MediaMTX API, reachable on localhost only (port 9997) |
+| `PREVIEW_PATH_PREFIX` | The only thing that separates the programs on the shared MediaMTX |
+
+- The ports 8554 (RTSP), 8889 (WHEP) and 8189 (ICE UDP) are the platform values already in
+  use in the stack. The UDP port stays the same, so nothing new has to be opened.
+- The built-in MediaMTX ports and `MEDIAMTX_BIN` apply **only in stand-alone operation**.
+- WHEP requests go to the recorder's own web port: `POST /api/v1/whep/<path>`. The answer
+  is 404 until the stream exists and 503 without MediaMTX.
+- UDP ICE does not pass through the ingress; the browser must reach the ICE UDP port of
+  MediaMTX directly.
+- With the built-in MediaMTX, `NMOS_HOST_ADDRESS` is also the ICE address.
+- MXL needs no port, only paths.
+
+For comparison (reference only): aPlay web 8200, NMOS 3352, MediaMTX 8964 / 8609 / 8209;
+mixer web 8190, NMOS 3342.
+
+**Network openings:**
+
+| Direction | Port | Purpose |
+|---|---|---|
+| Ingress to recorder | TCP `WEB_PORT` | UI, API, WHEP |
+| Internal | `NMOS_PORT` and `NMOS_PORT` + 1 | NMOS API and WebSocket |
+| Outgoing to registry and query | `NMOS_REGISTRY_PORT`, `NMOS_QUERY_PORT` | registration, query |
+| Outgoing to shared MediaMTX | RTSP (8554), API (9997, localhost) | publish, path management |
+| Browser to MediaMTX | UDP ICE (8189) | WebRTC audio |
+
+Open: check the ports against the real port overview of the stack (which port pairs are
+really free).
 
 ### Settings of the user interface
 
@@ -112,7 +151,7 @@ contract (V12) but does not exist yet.
 
 ## Container defaults
 
-The image runs as uid and gid 1000, creates `/config` and `/data/library`, exposes 8090
+The image runs as uid and gid 1000, creates `/config` and `/data/library`, exposes 8210
 (placeholder) and starts `arec` as entry point. The example manifests in `deploy/` use
 placeholders (see the `TODO_` markers there), a registry address in `192.0.2.0/24` and
 take `API_TOKEN` from a secret, never inline.

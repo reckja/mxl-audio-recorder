@@ -13,6 +13,10 @@ pub const KEYS: &[&str] = &[
     "LIBRARY_DIR",
     "WEB_PORT",
     "NMOS_PORT",
+    "MEDIAMTX_RTSP_PORT",
+    "MEDIAMTX_WHEP_PORT",
+    "MEDIAMTX_ICE_UDP_PORT",
+    "PREVIEW_PATH_PREFIX",
     "NMOS_SEED",
     "NMOS_LABEL",
     "NMOS_TAGS",
@@ -33,8 +37,18 @@ pub const KEYS: &[&str] = &[
     "WIDGET_FRAME_ANCESTORS",
 ];
 
-/// Placeholder web port, TODO_ final value.
-pub const DEFAULT_WEB_PORT: u16 = 8090;
+/// Web port (decision by Jan, 31 Dec 2026; check against the real port overview of the stack).
+pub const DEFAULT_WEB_PORT: u16 = 8210;
+/// NMOS port; the NMOS WebSocket is planned on this port + 1 (3363).
+pub const DEFAULT_NMOS_PORT: u16 = 3362;
+/// Built-in MediaMTX RTSP port (stand-alone operation only).
+pub const DEFAULT_MEDIAMTX_RTSP_PORT: u16 = 8974;
+/// Built-in MediaMTX WHEP port (stand-alone operation only).
+pub const DEFAULT_MEDIAMTX_WHEP_PORT: u16 = 8619;
+/// Built-in MediaMTX ICE UDP port (stand-alone operation only).
+pub const DEFAULT_MEDIAMTX_ICE_UDP_PORT: u16 = 8219;
+/// Path prefix on MediaMTX for the monitoring streams.
+pub const DEFAULT_PREVIEW_PATH_PREFIX: &str = "stack/audio-recorder";
 /// Highest allowed SCHED_FIFO priority for the recorder thread.
 pub const MAX_RT_PRIORITY: u8 = 49;
 
@@ -88,7 +102,11 @@ pub struct Settings {
     pub state_dir: PathBuf,
     pub library_dir: PathBuf,
     pub web_port: u16,
-    pub nmos_port: Option<u16>,
+    pub nmos_port: u16,
+    pub mediamtx_rtsp_port: u16,
+    pub mediamtx_whep_port: u16,
+    pub mediamtx_ice_udp_port: u16,
+    pub preview_path_prefix: String,
     pub nmos_seed: Option<String>,
     pub nmos_label: Option<String>,
     pub nmos_tags: serde_json::Map<String, serde_json::Value>,
@@ -153,7 +171,15 @@ impl Settings {
             state_dir: path(&get, "STATE_DIR")?.unwrap_or_else(|| "/config".into()),
             library_dir: path(&get, "LIBRARY_DIR")?.unwrap_or_else(|| "/data/library".into()),
             web_port: port(&get, "WEB_PORT")?.unwrap_or(DEFAULT_WEB_PORT),
-            nmos_port: port(&get, "NMOS_PORT")?,
+            nmos_port: port(&get, "NMOS_PORT")?.unwrap_or(DEFAULT_NMOS_PORT),
+            mediamtx_rtsp_port: port(&get, "MEDIAMTX_RTSP_PORT")?
+                .unwrap_or(DEFAULT_MEDIAMTX_RTSP_PORT),
+            mediamtx_whep_port: port(&get, "MEDIAMTX_WHEP_PORT")?
+                .unwrap_or(DEFAULT_MEDIAMTX_WHEP_PORT),
+            mediamtx_ice_udp_port: port(&get, "MEDIAMTX_ICE_UDP_PORT")?
+                .unwrap_or(DEFAULT_MEDIAMTX_ICE_UDP_PORT),
+            preview_path_prefix: text(&get, "PREVIEW_PATH_PREFIX")?
+                .unwrap_or_else(|| DEFAULT_PREVIEW_PATH_PREFIX.into()),
             nmos_seed: text(&get, "NMOS_SEED")?,
             nmos_label: text(&get, "NMOS_LABEL")?,
             nmos_tags,
@@ -318,8 +344,12 @@ mod tests {
         let s = Settings::from_sources(env(&[]), None).unwrap();
         assert_eq!(s.state_dir, PathBuf::from("/config"));
         assert_eq!(s.library_dir, PathBuf::from("/data/library"));
-        assert_eq!(s.web_port, 8090);
-        assert_eq!(s.nmos_port, None);
+        assert_eq!(s.web_port, 8210);
+        assert_eq!(s.nmos_port, 3362);
+        assert_eq!(s.mediamtx_rtsp_port, 8974);
+        assert_eq!(s.mediamtx_whep_port, 8619);
+        assert_eq!(s.mediamtx_ice_udp_port, 8219);
+        assert_eq!(s.preview_path_prefix, "stack/audio-recorder");
         assert!(s.nmos_tags.is_empty());
         assert!(!s.nmos_dns_sd);
         assert_eq!(s.mxl_domain_scan_path, PathBuf::from("/Volumes/mxl"));
@@ -352,6 +382,8 @@ mod tests {
         let s = Settings::from_sources(
             env(&[
                 ("NMOS_PORT", "8080"),
+                ("MEDIAMTX_WHEP_PORT", "8700"),
+                ("PREVIEW_PATH_PREFIX", "x/y"),
                 ("NMOS_DNS_SD", "TRUE"),
                 ("MXL_CLEANUP_ON_EXIT", "1"),
                 ("RECORDER_RT_PRIORITY", "49"),
@@ -361,7 +393,9 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(s.nmos_port, Some(8080));
+        assert_eq!(s.nmos_port, 8080);
+        assert_eq!(s.mediamtx_whep_port, 8700);
+        assert_eq!(s.preview_path_prefix, "x/y");
         assert!(s.nmos_dns_sd && s.mxl_cleanup_on_exit);
         assert_eq!(s.recorder_rt_priority, Some(49));
         assert_eq!(s.nmos_tags.len(), 1);
@@ -384,6 +418,8 @@ mod tests {
             ("WEB_PORT", "0"),
             ("WEB_PORT", "70000"),
             ("WEB_PORT", "abc"),
+            ("MEDIAMTX_RTSP_PORT", "0"),
+            ("MEDIAMTX_ICE_UDP_PORT", "x"),
             ("NMOS_DNS_SD", "maybe"),
             ("MXL_HISTORY_DURATION_NS", "-1"),
             ("SHUTDOWN_TIMEOUT_S", "0"),

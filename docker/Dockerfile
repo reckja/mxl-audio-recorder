@@ -23,6 +23,6 @@ RUN groupadd --gid 1000 arec \
  && chown -R 1000:1000 /config /data
 COPY --from=build /src/target/release/arec /usr/local/bin/arec
 USER 1000:1000
-# TODO_ final WEB_PORT (8090 is a placeholder)
-EXPOSE 8090
+# WEB_PORT default (decision by Jan, 31 Dec 2026; check against the real port overview)
+EXPOSE 8210
 ENTRYPOINT ["/usr/local/bin/arec"]
