@@ -1,0 +1,194 @@
+// Vendored from ouestlabs/audio-ui (https://github.com/ouestlabs/audio-ui), MIT License,
+// Copyright (c) 2025 Ouest Labs. Registry item "timeline-react", file "ticks.ts" (style ui-sdk-maia, clone of 2026-12-30, commit f6376bb).
+// Copied unmodified unless a MODIFIED note follows. Full license text: THIRD_PARTY_LICENSES/audio-ui-LICENSE.txt
+import { css, type SlotDefinition, type SlotFactory } from "@ui-sdk/core";
+import { type Inks, inksOf, rulerOn, watchInks } from "../ruling";
+import type { TimelineApi, TimelinePublicState, TimelineState } from "./core";
+import { placedOver } from "./layout";
+import { readsNone } from "./reads";
+import { barTicks, timeTicks } from "./ruler";
+
+/** What the ticks count in: bars and beats, or the time they take at the tempo. */
+export type TicksScale = "bars" | "time";
+
+interface TicksProps {
+  id?: string;
+}
+
+type TicksSlot = SlotDefinition<
+  TimelineState,
+  TimelineApi,
+  TicksProps,
+  TimelinePublicState
+>;
+
+/** The ticks slots, by name: one per scale, so two rulers over one timeline never share a part. */
+export type TicksSlots = {
+  "bar-ticks": TicksSlot;
+  "time-ticks": TicksSlot;
+};
+
+/** How tall a tick with no label stands from the foot of the ruler, in px: a labelled one takes its whole height. */
+const MINOR_HEIGHT = 4;
+
+/**
+ * The stretch the canvas covers, in units: the window shown and half a window
+ * either side, so a scroll of less than half a window draws nothing again.
+ * Two windows long at any zoom, and past the ends too, the canvas keeps its
+ * size from one zoom to the next: a new size clears it and allocates it again.
+ */
+function stretchOf(state: TimelineState): [number, number] {
+  const [from, to] = state.range;
+  const half = (to - from) / 2;
+  return [from - half, to + half];
+}
+
+/**
+ * Draws the ruler's ticks on one canvas placed over the stretch they cover:
+ * a zoom draws it again and a scroll does once it leaves that stretch, with
+ * no element per tick to style and lay out. Returns what removes it.
+ */
+function followTicks(
+  el: HTMLElement,
+  part: {
+    api: TimelineApi;
+    store: {
+      get: () => TimelineState;
+      subscribe: (l: () => void) => () => void;
+    };
+  },
+  scale: TicksScale
+) {
+  const canvas = el.ownerDocument.createElement("canvas");
+  canvas.style.height = "100%";
+  canvas.style.position = "absolute";
+  canvas.style.top = "0";
+  el.appendChild(canvas);
+  const draw = rulerOn(canvas);
+  // Its height as its observer last gave it, so a draw reads no layout; with no observer, read at each draw.
+  let height: number | undefined;
+  let inks: Inks | undefined;
+  let drawn: { key: string; stretch: [number, number] } | undefined;
+  const paint = (again = false) => {
+    const state = part.store.get();
+    const { zoom } = part.api.viewport.get();
+    const tall = observer ? height : el.clientHeight;
+    // Nothing to draw before the lanes are measured, or until the observer gives the height.
+    if (!(zoom > 0 && tall)) {
+      return;
+    }
+    const [from, to] = state.range;
+    const key = `${zoom} ${tall} ${state.duration}`;
+    if (
+      !again &&
+      drawn?.key === key &&
+      from >= drawn.stretch[0] &&
+      to <= drawn.stretch[1]
+    ) {
+      return;
+    }
+    const stretch = stretchOf(state);
+    const length = stretch[1] - stretch[0];
+    drawn = { key, stretch };
+    for (const [name, value] of Object.entries(
+      placedOver(stretch[0], length)
+    )) {
+      canvas.style.setProperty(name, value);
+    }
+    // The ticks are counted inside the timeline only.
+    const counted: [number, number] = [
+      Math.max(0, stretch[0]),
+      Math.min(state.duration, stretch[1]),
+    ];
+    const across = zoom * Math.max(0, counted[1] - counted[0]);
+    const width = Math.round(zoom * length);
+    const ticks =
+      scale === "time"
+        ? timeTicks(counted, across, state.tempo, state.tempi)
+        : barTicks(counted, across, state.signature, state.signatures);
+    inks ??= inksOf(el);
+    draw(
+      ticks.map(({ label, value }) => {
+        const top = label === null ? tall - MINOR_HEIGHT : 0;
+        const x = ((value - stretch[0]) / Math.max(length, 1e-9)) * width;
+        return { height: tall - top, label, top, x };
+      }),
+      { height: tall, width },
+      inks
+    );
+  };
+  const Observer =
+    el.ownerDocument.defaultView?.ResizeObserver ??
+    (typeof ResizeObserver === "undefined" ? undefined : ResizeObserver);
+  // Its width follows the zoom, which draws it already: only a new height draws it again.
+  const observer = Observer
+    ? new Observer(([entry]) => {
+        const tall = entry?.contentRect.height;
+        if (tall !== height) {
+          height = tall;
+          inks = undefined;
+          paint(true);
+        }
+      })
+    : undefined;
+  observer?.observe(el);
+  const offInks = watchInks(el, () => {
+    inks = undefined;
+    paint(true);
+  });
+  paint();
+  const offView = part.api.viewport.subscribe(() => paint());
+  let last = part.store.get();
+  const offStore = part.store.subscribe(() => {
+    const now = part.store.get();
+    const counted =
+      now.signature !== last.signature ||
+      now.signatures !== last.signatures ||
+      now.tempi !== last.tempi ||
+      now.tempo !== last.tempo;
+    if (counted || now.duration !== last.duration || now.range !== last.range) {
+      last = now;
+      paint(counted);
+    }
+  });
+  return () => {
+    offView();
+    offStore();
+    observer?.disconnect();
+    offInks();
+    canvas.remove();
+  };
+}
+
+const ticksSlot = (
+  slot: SlotFactory<TimelineState, TimelineApi>,
+  scale: TicksScale
+) =>
+  // The ruler's ticks over a lane, drawn on a canvas as the window moves, so a scroll never renders.
+  slot<TicksProps, TimelinePublicState>({
+    attrs: (state: TimelineState) => ({
+      "aria-hidden": "true",
+      "data-disabled": state.view.disabled ? "" : undefined,
+      "data-scale": scale,
+      style: css({
+        inset: "0",
+        overflow: "hidden",
+        "pointer-events": "none",
+        position: "absolute",
+      }),
+    }),
+    bind: (el, part) => followTicks(el, part, scale),
+    selects: readsNone,
+    state: (state: TimelineState) => ({
+      disabled: state.view.disabled,
+      fitted: state.view.fitted,
+      scrubbing: state.view.scrubbing,
+    }),
+  });
+
+export const ticksSlots = (
+  slot: SlotFactory<TimelineState, TimelineApi>
+): TicksSlots => ({
+  "bar-ticks": ticksSlot(slot, "bars"),
+  "time-ticks": ticksSlot(slot, "time"),
+});

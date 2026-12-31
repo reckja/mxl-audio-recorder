@@ -1,0 +1,121 @@
+/*
+ * Vendored from ouestlabs/audio-ui (https://github.com/ouestlabs/audio-ui), MIT License,
+ * Copyright (c) 2025 Ouest Labs. Excerpt of apps/www/src/registry/styles/audio/style-maia.css
+ * (commit f6376bb): the "Meter" and "Timeline" style hooks, copied verbatim, only the
+ * surrounding `.style-maia { }` wrapper removed. Full license: THIRD_PARTY_LICENSES/audio-ui-LICENSE.txt
+ */
+  /* MARK: Meter (channel ← cn-fader-track, fill ← success/destructive on clip) */
+  .cn-meter {
+    @apply relative;
+  }
+
+  .cn-meter-size-sm {
+    @apply data-[orientation=vertical]:h-32 data-[orientation=vertical]:[--meter-thickness:--spacing(2.5)] data-[orientation=horizontal]:[--meter-thickness:--spacing(2)];
+  }
+
+  .cn-meter-size-default {
+    @apply data-[orientation=vertical]:h-48 data-[orientation=vertical]:[--meter-thickness:--spacing(3.5)] data-[orientation=horizontal]:[--meter-thickness:--spacing(3)];
+  }
+
+  .cn-meter-size-lg {
+    @apply data-[orientation=vertical]:h-64 data-[orientation=vertical]:[--meter-thickness:--spacing(4.5)] data-[orientation=horizontal]:[--meter-thickness:--spacing(4)];
+  }
+
+  .cn-meter-channel {
+    @apply rounded-[min(var(--radius-sm),6px)] bg-[color:var(--audio-groove,color-mix(in_oklab,var(--input)_70%,transparent))] transition-shadow duration-150 ease-out data-clipping:ring-2 data-clipped:ring-2 data-clipping:ring-destructive data-clipped:ring-destructive;
+  }
+
+  .cn-meter-fill {
+    @apply bg-[color:var(--audio-level,var(--success))] data-warning:bg-[color:var(--audio-warn,var(--warning))] data-clipping:bg-[color:var(--audio-clip,var(--destructive))] data-clipped:bg-[color:var(--audio-clip,var(--destructive))];
+  }
+
+  .cn-meter-peak {
+    @apply bg-[color:var(--audio-readout,var(--foreground))];
+  }
+
+  .cn-meter-mark {
+    @apply text-[color:var(--audio-print,var(--muted-foreground))];
+  }
+
+  /* MARK: Timeline */
+  .cn-timeline {
+    @apply [--timeline-grid-color:color-mix(in_oklab,var(--border)_70%,transparent)] [--timeline-grid-accent-color:color-mix(in_oklab,var(--foreground)_16%,transparent)];
+  }
+
+  .cn-timeline-viewport {
+    @apply bg-background;
+  }
+
+  .cn-timeline-ruler {
+    @apply h-7 border-b bg-background text-muted-foreground text-xs has-focus-visible:bg-muted;
+  }
+
+  .cn-timeline-ticks {
+    @apply border-foreground/30 text-[0.625rem] text-muted-foreground;
+  }
+
+  .cn-timeline-lane {
+    @apply h-14 border-b bg-muted/30;
+  }
+
+  .cn-timeline-track-header {
+    @apply w-(--timeline-header-width,11rem) border-e bg-background text-sm data-[selected]:bg-muted;
+  }
+
+  .cn-timeline-track-resize-handle {
+    @apply -bottom-px inset-x-0 z-10 h-0.5 cursor-row-resize bg-primary/0 hover:bg-primary/40 has-focus-visible:bg-primary/60 data-[resizing]:bg-primary/60;
+  }
+
+  .cn-timeline-mark {
+    @apply border-s ps-1.5 tabular-nums;
+  }
+
+  .cn-timeline-playhead {
+    @apply bg-primary;
+  }
+
+  .cn-timeline-region {
+    @apply bg-primary/25 ring-inset hover:bg-primary/35 has-focus-visible:ring-3 has-focus-visible:ring-ring/50;
+  }
+
+  .cn-timeline-region-extent {
+    @apply bg-primary;
+  }
+
+  /* The edge that punches in or out is the recording colour. */
+  .cn-timeline-region-handle {
+    @apply bg-primary/60 transition-colors hover:bg-primary has-focus-visible:bg-primary active:bg-primary motion-reduce:transition-none in-data-punch-in:data-[edge=start]:bg-destructive in-data-punch-out:data-[edge=end]:bg-destructive;
+  }
+
+  .cn-timeline-clip {
+    @apply rounded-[min(var(--radius-sm),6px)] after:rounded-[min(var(--radius-sm),6px)] overflow-clip bg-primary/25 data-[selected]:bg-primary/40 after:ring-1 after:ring-primary/60 after:ring-inset data-[selected]:after:ring-2 data-[selected]:after:ring-primary has-focus-visible:after:ring-2 has-focus-visible:after:ring-ring;
+  }
+
+  .cn-timeline-clip-header {
+    @apply bg-primary/30 data-[selected]:bg-primary/50 border-primary/60 border-b;
+  }
+
+  .cn-timeline-clip-handle {
+    @apply bg-primary/0 hover:bg-primary/60 has-focus-visible:bg-primary;
+  }
+
+  .cn-timeline-clip-fade {
+    @apply text-primary/60 [--clip-fade-shade:color-mix(in_oklab,var(--background)_55%,transparent)];
+  }
+
+  .cn-timeline-clip-fade-handle {
+    @apply bg-background/90 text-muted-foreground hover:text-foreground data-dragging:text-foreground has-focus-visible:text-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50;
+  }
+
+  .cn-timeline-scrollbar {
+    @apply h-2 border-y bg-muted has-focus-visible:ring-3 has-focus-visible:ring-ring/50;
+  }
+
+  .cn-timeline-scroll-thumb {
+    @apply bg-foreground/25 hover:bg-foreground/40;
+  }
+
+  .cn-timeline-track-scrollbar {
+    @apply w-2 border-s bg-muted [&>[data-slot=timeline-track-scroll-thumb]]:bg-foreground/25 [&>[data-slot=timeline-track-scroll-thumb]]:hover:bg-foreground/40;
+  }
+
