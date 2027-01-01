@@ -5,6 +5,16 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (milestone 11, export, backend only)
+- **Export jobs** (SPECIFICATION.md 9.3 and 9.4, proposal): `POST/GET /api/v1/exports`, `GET/DELETE
+  /api/v1/exports/{id}`, `POST .../cancel`, `GET .../files/{name}`, `GET .../download` (ZIP), WebSocket
+  message `export`. Renders the project (clips with source offset, channel offset, gain, fades, range
+  envelopes, mute/solo, good/bad) to BWF WAV with `bext` (time reference) and `iXML` (track and channel
+  names, Ambisonics fields), optional cue markers; RF64 above 4 GiB, 16/24 bit with TPDF dither or 32 bit
+  float, range or sections between markers, one file per track or per channel. Streaming in blocks of
+  16384 frames, one worker thread with low priority, rate limit and pause while recording, cancel, clean-up
+  after 24 h. New setting `EXPORT_DIR` (default `<LIBRARY_DIR>/.export`).
+
 ### Added (milestones 12 and 13, backend only)
 - **Ring recording** (SPECIFICATION.md 3.1, proposal): setting `{on, by, minutes, gb, protect}` in
   `STATE_DIR/ring.json`, `GET/PUT /api/v1/ring`; ring takes are written in sample-exact segments,

@@ -5,6 +5,7 @@ pub mod auth;
 pub mod config;
 pub mod control;
 pub mod engine;
+pub mod export;
 pub mod http;
 pub mod inputs;
 pub mod monitor;

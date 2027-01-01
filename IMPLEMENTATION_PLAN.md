@@ -31,7 +31,7 @@ keinen Milestone.
 | 8 | Undo und Kürzel | Undo/Redo (nur Bearbeitung), frei belegbare Tastaturkürzel mit Lernmodus | Undo/Redo im Backend umgesetzt (12.7); Tastaturkürzel und Lernen offen |
 | 9 | Timeline/Timecode | LTC-Receiver | offen |
 | 10 | WebRTC | Mithören (Opus, MediaMTX, WHEP), Abhörmischung pro Sitzung (nur Kanalwahl), Downmix ab 3.0 nach BS.775 mit Preset-Format und `/downmix`-API, weicher Limiter nur im Hörzweig (8.1); Anzeige-Verzögerung Automatisch/An/Aus (8.1.1) | Backend umgesetzt (Abschnitt "Milestone 10, Stand"): Hörsitzungen, Downmix-Preset und `/downmix`-API, RTSP-Publish, WHEP-Proxy, eingebauter MediaMTX, Metriken. Offen: Oberfläche, Anzeige-Verzögerung (8.1.1), Hören aufgenommener Dateien, Ambisonics-Downmix |
-| 11 | Export und Projekt | BWF/RF64 Mehrkanal; Projekt als JSON plus Audio-ZIP, Import; Export-Dialog (Marker bis Marker, mehrere Abschnitte, Kopie, 9.1); Export während der Aufnahme im Edit-Mode, gedrosselt (9.2); Ambisonics-Name im iXML | offen |
+| 11 | Export und Projekt | BWF/RF64 Mehrkanal; Projekt als JSON plus Audio-ZIP, Import; Export-Dialog (Marker bis Marker, mehrere Abschnitte, Kopie, 9.1); Export während der Aufnahme im Edit-Mode, gedrosselt (9.2); Ambisonics-Name im iXML | Export-Renderer und Job-API im Backend umgesetzt (Abschnitt "Milestone 11, Stand (Export)"). Offen: Projekt als JSON plus Audio-ZIP, Import, Oberfläche |
 | 12 | Ringaufnahme | Segmente, Zeit-/Speicherlimit, Schutz guter Takes, Anzeige | Backend umgesetzt (Abschnitt "Milestone 12 und 13, Stand"): Engine, API, WebSocket, Persistenz, Metriken-Vorschlag. Offen: Web-UI-Anbindung, Schutz durch Marker/Auswahl (`TODO_`, Marker ab Milestone 5) |
 | 13 | Modi | Edit-Modus / Show-Modus (Sperren für Ringaufnahme, Marker löschen, Format, Bearbeiten während der Aufnahme, Export, Lernen); Durchschleifen pro Spur bedienbar im Show-Modus (3.4) | teilweise: Sperre der Ringaufnahme-Einstellung und bedienbares Durchschleifen umgesetzt (Abschnitt "Milestone 12 und 13, Stand"); die übrigen Sperren offen |
 | 14 | Lernen | Lernen für beliebige Funktionen, Liste, Doppelbelegung, JSON Export/Import, Web MIDI (6.7) | offen |
@@ -297,3 +297,24 @@ beim Überschreiben (3.3, immer Spur); Startindex eines später scharf geschalte
 Wellenform des laufenden Takes; `chOffset` in der Grenzprüfung; Zeit relativ zu einem Projektanfang in
 der Oberfläche; Import/Export des Projekts mit Audio-ZIP (9, V10); Export selbst (eigener PR, Milestone 11);
 Anbindung der Oberfläche (eigener PR); Schutz guter Takes bei gemischtem Clip-Status (5.1, Ringaufnahme).
+
+## Milestone 11, Stand (Export)
+
+Umgesetzt im Branch `feat-export` (Backend, ohne `web/`), Spezifikation zuerst (9.3, 9.4, 11, 12.3):
+`crates/arec-core/src/export/` (`plan.rs` Dateiliste und Namen, `render.rs` Mischen in Blöcken,
+`wavout.rs` BWF/RF64, Quantisierung, `jobs.rs` Warteschlange und Arbeits-Thread, `zip.rs`, `live.rs` laufender
+Take), `control/exports.rs`, Routen in `api.rs`, Tests `export/tests.rs` und `export_api_tests.rs`.
+
+Annahmen (Vorschlag, nicht bestätigt, Details in SPECIFICATION.md 9.3 und 9.4):
+
+| Nr. | Thema | Annahme |
+|---|---|---|
+| E1 | Ausgabe | Je Spur und Abschnitt eine Datei (Kanäle der Spur), wahlweise je Kanal eine Mono-Datei; 24 Bit Vorgabe (Prototyp), 16 und 32 Float wählbar; TPDF-Dither bei 16 und 24 Bit |
+| E2 | Signalweg | Schlechte Clips und Clips mit `muted` entfallen (`includeBad` schaltet schlechte ein); Überlappung addiert; Hüllkurven `envs` nach den Clip-Werten; `chOffset` verschiebt das Quellfenster des Kanals; Spuren ohne Hörbarkeit (Mute, Solo) werden nicht geschrieben |
+| E3 | Kanalmaske und Namen | Maske nur für 3.0, 4.0 Quadro und 5.1; 7.1 und die Höhenformate ohne Maske (die Spec-Reihenfolge passt zu keiner Maske); Höhenkanäle `H1` bis `H4`; iXML-Felder für Ambisonics als `USER`-Block (`AREC_...`) |
+| E4 | Jobs | Ein Job zugleich, 4 wartende; Ablage `EXPORT_DIR` (Standard `<LIBRARY_DIR>/.export`); 24 h Aufbewahrung; nach Neustart `failed`/`interrupted` |
+| E5 | Drosselung (9.2) | `nice` 19 und E/A-Klasse idle; beim Aufnehmen 16 MiB/s und Pause ab Füllstand 0,5 bis unter 0,25; Werte `TODO_` (Messung) |
+| E6 | Laufender Take | Virtuelle Clips (12.7), Dauer höchstens die im Dateikopf bereits eingetragenen Frames (Kopf etwa sekündlich aktualisiert) |
+
+Nicht umgesetzt: Normalisieren im Export (wirkt über `gainDb`), Marker als CSV, Projekt-JSON mit Audio-ZIP,
+Import, Oberfläche. Nicht gemessen: Durchsatz und Einfluss auf die Aufnahme mit echtem libmxl auf der Plattform.
