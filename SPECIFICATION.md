@@ -857,6 +857,48 @@ Oberfläche und API denselben Ursprung haben (kein CORS).
   Farbe, Text): `TODO_`.
 - Spurlisten-Breite, Gruppenbalken, Clip-Farben: 6.2 und 6.4. Mithören-Panel: 8.1.
 
+### 13.2 Live-Modus (Anbindung an das Backend, Milestone 4b)
+
+- **Umschaltung**: Beim Start fragt die Oberfläche `GET /api/v1/version` auf demselben Origin
+  (Zeitgrenze 1,5 s; die Antwort muss JSON mit `apiVersion` sein, eine HTML-Fallback-Seite
+  zählt nicht). Antwortet das Backend, arbeitet die Oberfläche im **Live-Modus**, sonst im
+  **Demo-Modus** (Artifact, Datei, `vite dev` ohne Backend): dort bleibt alles wie im Prototyp
+  (13). `?demo` in der Adresse erzwingt den Demo-Modus. Der Modus gilt bis zum Neuladen.
+- **Zustand**: `GET /api/v1/state` beim Start, danach `/api/v1/ws` (12.3). Bei Verbindungsverlust
+  wiederholt die Oberfläche den Aufbau mit wachsender Wartezeit (0,5 s bis 10 s) und holt den
+  Zustand neu (die erste Nachricht ist der ganze Zustand). Die **Kopfzeile zeigt den
+  Verbindungsstatus** (verbunden, verbindet, getrennt). Solange getrennt, sind die angezeigten
+  Werte veraltet; Meter gehen auf leer.
+- **Spur = Eingang** (12.2): "Spur erstellen" legt per `POST /inputs` einen Eingang an (ohne
+  Dialog), Löschen per `DELETE` (mit Bestätigung), Umbenennen und Scharf per `PATCH`, "Alle
+  scharf" per `POST /inputs/arm`. Der Name kommt vom Sender, solange `nameUser` false ist. Format
+  und Kanalzahl kommen aus der Verbindung (`null` = "–", nichts verbunden). Verbunden wird **nicht
+  in der Oberfläche**, sondern per NMOS (IS-05) von aussen; die Spur zeigt dafür das Label des
+  Receivers (`label`).
+- **Verbindungsfarben** (3.6, 12.2): grau = `disconnected`, grün = `connected`, orange = `pending`
+  oder `no_signal`, rot = `armedUnconnected` oder `live.lastError` gesetzt.
+- **Pegel und Status**: die Meter zeigen `peakDb` je Kanal aus `meters` (20 Hz). Die Statusleiste
+  zeigt aus `status` die Lücken (`gapEvents`, `gapFrames`, Summe aller Eingänge), den
+  Schreibpuffer (`writeBufferFill`) und den freien Speicher (`freeBytes`).
+- **Aufnahme**: Record und Stop per `POST /transport/record` und `/transport/stop`. Die Zeit
+  kommt aus dem Serverzustand (`live.recordedFrames` bei 48 kHz, zwischen den Statusmeldungen mit
+  der lokalen Uhr fortgeschrieben). Der Schutz vor Doppeltipp in der ersten Sekunde (3.2) bleibt
+  in der Oberfläche. Die Oberfläche sperrt nichts vorab, was das Backend selbst beantwortet;
+  Fehler (409 `show_mode`, `armed`, `recording`, `already_recording`, `not_recording`,
+  `nothing_armed`, `take_running`, 503 `engine_unavailable` und weitere) erscheinen als
+  verständliche, zweisprachige Meldung anhand des `code`. Unverändert bleibt die Sperre des
+  Scharfschaltens während der Aufnahme im Prototyp.
+- **Modus**: Edit und Show per `PUT /mode`; der Zustand kommt vom Server.
+- **Bibliothek**: die Takes aus `GET /takes` (Name, Dauer, Kanäle, Zeit); Löschen per
+  `DELETE /takes/{id}` nach Bestätigung, endgültig (5.2). Im Show-Modus bleibt das Löschen in der
+  Oberfläche gesperrt (Prototyp-Regel, das Backend sperrt es noch nicht). Die Timeline zeigt
+  **keine Clips**: es gibt noch keine Audiodaten in der Oberfläche; aufgenommene Takes stehen
+  nur in der Bibliothek.
+- **Noch nicht am Backend** (Schnitt, Clips, Marker, Gruppen, Export, Ringaufnahme, Mithören,
+  Wiedergabe, Durchschleifen, Mute, Solo, CSV, Projekt-Datei, Take-Dialog): in Live **ausgegraut
+  mit dem Hinweis "folgt in einer späteren Version"**; die Oberfläche tut nie so, als ob. Die
+  simulierten Anzeigen (CPU, RAM, MXL-Flow verbunden) entfallen.
+
 ## 14. Sicherheit und Betrieb
 
 - Container läuft als Nicht-Root (uid/gid 1000).

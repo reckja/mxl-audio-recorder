@@ -4,6 +4,7 @@ import type { MeterFrame } from '@/components/audio-ui/meter/levels';
 import { clock, registerMeter, shownT } from './clock';
 import { env } from './wave';
 import type { SigKind } from './types';
+import { liveMeters } from './backend/live';
 import { hash32, h01 } from './util';
 
 /**
@@ -12,6 +13,7 @@ import { hash32, h01 } from './util';
  */
 interface Params {
   n: number; chIdx?: number[]; kind: SigKind; seedKey: string; armed: boolean; ranges: [number, number][]; /** nichts verbunden: Meter bleiben leer */ dead?: boolean;
+  /** Live-Modus: echte Pegel des Backends (WebSocket meters) unter seedKey = Eingangs-Id statt der Simulation */ live?: boolean;
 }
 /** Clip-Anzeige je Kanal: ab -0,5 dBFS gehalten, bis per Klick zurückgesetzt (hier im Browser, nicht im Server) */
 const clipHold = new Map<string, boolean>();
@@ -42,7 +44,9 @@ function createSource(get: () => Params) {
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
     const tNow = shownT();
     // Pegel laufen auch nur bei "scharf" (Pre-Record), bei Wiedergabe nur unter Clips der Spur
-    const active = !q.dead && (q.armed || (clock.playing && q.ranges.some((r) => tNow >= r[0] && tNow <= r[1])));
+    const lm = q.live ? liveMeters.get(q.seedKey) : undefined;
+    const fresh = !!lm && now - lm.at < 600; // Live: keine Meldung seit 0,6 s (getrennt, kein Signal): Meter fallen auf leer
+    const active = q.live ? fresh : !q.dead && (q.armed || (clock.playing && q.ranges.some((r) => tNow >= r[0] && tNow <= r[1])));
     if (!active && idle) return;
     const seed = hash32(q.seedKey);
     const tt = clock.playing ? tNow : now / 1000;
@@ -50,7 +54,10 @@ function createSource(get: () => Params) {
     for (let i = 0; i < bars.length; i++) {
       const ch = bars[i];
       let target = MIN;
-      if (active) {
+      if (active && q.live) {
+        target = Math.max(MIN, Math.min(0, lm!.peak[ch] ?? MIN));
+        if (target >= -0.5) setClip(`${q.seedKey}~${ch}`, true);
+      } else if (active) {
         const e = env(q.kind, seed + (q.kind === 'amb' || q.kind === 'music' || q.kind === 'play' ? ch * 131 : 0), tt + ch * 0.011);
         const r = 0.78 + 0.22 * h01(seed, ch, Math.floor(now / 55));
         target = Math.max(MIN, 20 * Math.log10(Math.max(1e-4, e * r)) - 2 - (ch === 3 ? 8 : 0) + (q.kind === 'kick' ? 4 : 0));

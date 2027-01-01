@@ -1,6 +1,6 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useEffect, useMemo, useReducer, useRef } from 'react';
 import { Ctx, useApp as useApp0 } from './ctx';
-import { histReducer, initHist, saveSettings, dataRate, effLevel, ringLimitSec } from './store';
+import { histReducer, initHist, initLiveHist, saveSettings, dataRate, effLevel, ringLimitSec } from './store';
 import { clock, setClockT, useClockT } from './clock';
 import { TopBar } from './TopBar';
 import { Toolbar } from './Toolbar';
@@ -16,6 +16,8 @@ import { LearnBar, LearnDialog } from './LearnUI';
 import { SysStats } from './sysstats';
 import { bindLearnCtx, getLearn, handleKey, installLearnClicks, runAction, stopLearn, useLearn } from './learn';
 import { setLang, t } from './i18n';
+import { isLive, makeLiveDispatch, startLive } from './backend/live';
+import { LiveStatusBar } from './LiveBar';
 
 /** Anzeige-Verzögerung wirkt: Modus An, oder Automatisch und mindestens ein Kopfhörer (Mithören) aktiv */
 export const delayActive = (s: { settings: { delayMode: string }; listen: Record<string, unknown> }) => s.settings.delayMode === 'on' || (s.settings.delayMode === 'auto' && Object.keys(s.listen).length > 0);
@@ -38,9 +40,13 @@ function fmtRemain(secs: number) {
 }
 
 export default function App() {
-  const [hist, dispatch] = useReducer(histReducer, undefined, initHist);
+  const live = isLive();
+  const [hist, rawDispatch] = useReducer(histReducer, undefined, live ? initLiveHist : initHist);
   const state = hist.s;
   const stateRef = useRef(state); stateRef.current = state;
+  // Live-Modus: Aktionen der Oberfläche gehen über die Backend-Schicht (backend/live.ts); Demo-Modus: unverändert der Reducer
+  const dispatch = useMemo(() => (live ? makeLiveDispatch(rawDispatch, () => stateRef.current) : rawDispatch), [live]);
+  useEffect(() => (live ? startLive(rawDispatch) : undefined), [live]);
 
   // Transportuhr
   useEffect(() => {
@@ -134,7 +140,7 @@ export default function App() {
           <Timeline />
           <Library />
         </div>
-        <footer className="status">
+        {live ? <LiveStatusBar /> : <footer className="status">
           <span><i className="led ok" />{t('MXL-Flow verbunden')} &middot; 48 kHz / {state.settings.bitDepth === 32 ? '32 bit float' : '24 bit'}</span>
           <span>{t('Scharf')}: <b>{armed}</b> / {state.tracks.length}</span>
           <Remaining />
@@ -145,7 +151,7 @@ export default function App() {
           <span className="grow" />
           <SysStats />
           <span className="dim">{t('UI-Prototyp – alle Daten und Pegel simuliert, kein Backend')}</span>
-        </footer>
+        </footer>}
         {state.takeDialog && <TakeDialog key={state.takeDialog.takeId} />}
         {state.confirm && <ConfirmDialog />}
         {d === 'export' && state.mode === 'edit' && <ExportDialog />}

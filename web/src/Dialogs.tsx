@@ -4,6 +4,7 @@ import { Modal } from './ui';
 import { FORMAT_CH, FORMAT_LABEL, type Track } from './types';
 import { fmtHMS } from './util';
 import { clock } from './clock';
+import { liveCmd, useLive } from './backend/live';
 export { ListenDialog } from './Listen';
 export { CreateGroupDialog, CreateTrackDialog, CsvDialog, ProjectDialog, RingDialog, ShortcutDialog } from './Dialogs2';
 import audioUiLicense from '../THIRD_PARTY_LICENSES/audio-ui-LICENSE.txt?raw';
@@ -74,6 +75,7 @@ export function TakeDialog() {
 
 export function ConfirmDialog() {
   const { state: s, dispatch } = useApp();
+  const live = useLive();
   const c = s.confirm; if (!c) return null;
   if (c.kind === 'edit_mode') {
     return (
@@ -82,6 +84,30 @@ export function ConfirmDialog() {
         <div className="modal-actions"><span className="grow" />
           <button className="btn" onClick={() => dispatch({ type: 'confirm_close' })}>Im Show-Mode bleiben</button>
           <button className="btn primary" onClick={() => dispatch({ type: 'set_mode', mode: 'edit' })}>Edit-Mode aktivieren</button>
+        </div>
+      </Modal>
+    );
+  }
+  if (c.kind === 'delete_input') {
+    const tr = s.tracks.find((t) => t.id === c.id);
+    return (
+      <Modal title="Spur l&ouml;schen?" width={440} tone="danger" onClose={() => dispatch({ type: 'confirm_close' })}>
+        <p className="mtext" data-confirm="delete-input">Die Spur <b data-notr>{tr?.name ?? c.id}</b> wird entfernt, ebenso ihr NMOS-Receiver (eine bestehende Verbindung wird gel&ouml;st). Bereits aufgenommene Takes bleiben erhalten. Das Backend lehnt das ab, solange die Spur scharf ist, aufnimmt oder der Show-Mode aktiv ist.</p>
+        <div className="modal-actions"><span className="grow" />
+          <button className="btn" onClick={() => dispatch({ type: 'confirm_close' })}>Abbrechen</button>
+          <button className="btn danger" data-confirm-ok onClick={() => { dispatch({ type: 'confirm_close' }); void liveCmd.deleteInput(c.id); }}>L&ouml;schen</button>
+        </div>
+      </Modal>
+    );
+  }
+  if (c.kind === 'delete_live_take') {
+    const lt = live.takes.find((t) => t.id === c.takeId);
+    return (
+      <Modal title="Take l&ouml;schen?" width={440} tone="danger" onClose={() => dispatch({ type: 'confirm_close' })}>
+        <p className="mtext" data-confirm="delete-take"><b data-notr>{lt?.name ?? c.takeId}</b> wird mit allen Audiodateien vom Speicher gel&ouml;scht. Das ist endg&uuml;ltig: kein Papierkorb, kein R&uuml;ckg&auml;ngig.</p>
+        <div className="modal-actions"><span className="grow" />
+          <button className="btn" onClick={() => dispatch({ type: 'confirm_close' })}>Abbrechen</button>
+          <button className="btn danger" data-confirm-ok onClick={() => { dispatch({ type: 'confirm_close' }); void liveCmd.deleteTake(c.takeId); }}>L&ouml;schen</button>
         </div>
       </Modal>
     );

@@ -9,9 +9,12 @@ import { clamp } from './util';
 import { FORMAT_LABEL } from './types';
 import { fmtHMS, fmtTb } from './util';
 import { getLang } from './i18n';
+import { isLive, useLive } from './backend/live';
+import { LivePanel } from './LiveLibrary';
 
 export function Library() {
   const { state: s, dispatch } = useApp();
+  const live = isLive(); const lv = useLive();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const gById = new Map(s.groups.map((g) => [g.id, g]));
   const dir = s.libNewestFirst ? -1 : 1;
@@ -48,10 +51,10 @@ export function Library() {
         <button className="panelbtn" data-panel-toggle title={tr('Seitenpanel einklappen')} onClick={() => dispatch({ type: 'set_settings', patch: { panelOpen: false } })}>&raquo;</button>
       </div>
       <div className="tabs">
-        <button className={s.panelTab === 'library' ? 'on' : ''} onClick={() => dispatch({ type: 'set', patch: { panelTab: 'library' } })}>{tr('Library')} <em>{s.takes.length}</em></button>
+        <button className={s.panelTab === 'library' ? 'on' : ''} onClick={() => dispatch({ type: 'set', patch: { panelTab: 'library' } })}>{tr('Library')} <em>{live ? lv.takes.length : s.takes.length}</em></button>
         <button className={s.panelTab === 'marker' ? 'on' : ''} onClick={() => dispatch({ type: 'set', patch: { panelTab: 'marker' } })}>Marker <em>{s.markers.length}</em></button>
       </div>
-      {s.panelTab === 'library' ? (
+      {live ? <LivePanel tab={s.panelTab} /> : s.panelTab === 'library' ? (
         <>
           <div className="lib-filter">
             <button className="btn sm sortbtn" data-sort={s.libNewestFirst ? 'newest' : 'oldest'} aria-label="Sortierung nach Aufnahmezeit" title="Sortierung nach Aufnahmezeit umschalten (verändert keine Aufnahme, auch im Show-Mode bedienbar)"

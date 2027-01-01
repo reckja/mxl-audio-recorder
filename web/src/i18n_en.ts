@@ -4,6 +4,26 @@
  * Nutzer- und Demodaten (Spur-, Gruppen-, Take-, Marker-Namen) werden nie übersetzt.
  */
 export const EXACT: Record<string, string> = {
+  // Live-Modus (SPECIFICATION.md 13.2)
+  'folgt in einer späteren Version': 'follows in a later version', 'Noch nicht am Backend: folgt in einer späteren Version': 'Not on the backend yet: follows in a later version',
+  'Spur ist scharf: erst entschärfen': 'Track is armed: disarm it first', 'Es läuft bereits eine Aufnahme': 'A recording is already running',
+  'Es läuft keine Aufnahme': 'No recording is running', 'Nichts aufzunehmen: keine scharfe Spur ist verbunden': 'Nothing to record: no armed track is connected',
+  'Ein Take mit dieser Kennung gibt es schon': 'A take with this ID already exists', 'Der Take läuft noch und kann nicht gelöscht werden': 'The take is still running and cannot be deleted',
+  'Aufnahme-Engine nicht verfügbar (libmxl nicht geladen)': 'Recording engine not available (libmxl not loaded)', 'Das Backend wird gerade beendet': 'The backend is shutting down',
+  'Ungültige Eingabe': 'Invalid input', 'Nicht gefunden (wurde es schon gelöscht?)': 'Not found (already deleted?)', 'Interner Fehler im Backend': 'Internal error in the backend', 'Backend nicht erreichbar': 'Backend not reachable',
+  'verbunden': 'connected', 'verbindet …': 'connecting …', 'getrennt': 'disconnected',
+  'Backend verbunden (WebSocket): Zustand und Pegel kommen live vom Backend': 'Backend connected (WebSocket): state and levels come live from the backend',
+  'Keine Verbindung zum Backend: die Anzeige ist veraltet, die Verbindung wird wieder aufgebaut': 'No connection to the backend: the display is out of date, reconnecting',
+  'Lücken': 'Gaps', 'Frames': 'frames', 'Frei': 'Free', 'Aufnahme-Engine nicht verfügbar': 'Recording engine not available', 'Live-Modus': 'Live mode',
+  'Lücken (Stille) in den Aufnahmen, Summe aller Eingänge': 'Gaps (silence) in the recordings, sum of all inputs', 'Füllstand des Schreibpuffers': 'Write buffer fill level', 'Freier Speicher im Aufnahmeverzeichnis': 'Free space in the recording directory',
+  'Fehler an diesem Eingang': 'Error on this input', 'Verbunden, der Flow ist noch nicht da (wartet)': 'Connected, the flow does not exist yet (waiting)',
+  'Das Format folgt der NMOS-Verbindung (IS-05) und wird beim Verbinden festgelegt': 'The format follows the NMOS connection (IS-05) and is set when connecting',
+  'Das Format folgt der NMOS-Verbindung (IS-05); ohne Verbindung noch offen': 'The format follows the NMOS connection (IS-05); open while not connected',
+  'Spur löschen (entfernt den Eingang und seinen NMOS-Receiver)': 'Delete track (removes the input and its NMOS receiver)', 'Neue Spur anlegen (neuer Eingang mit NMOS-Receiver)': 'Create track (new input with NMOS receiver)',
+  'Spur löschen?': 'Delete track?', 'Die Spur': 'The track',
+  'wird entfernt, ebenso ihr NMOS-Receiver (eine bestehende Verbindung wird gelöst). Bereits aufgenommene Takes bleiben erhalten. Das Backend lehnt das ab, solange die Spur scharf ist, aufnimmt oder der Show-Mode aktiv ist.': 'is removed, and so is its NMOS receiver (an existing connection is released). Takes already recorded are kept. The backend refuses this while the track is armed, recording or show mode is active.',
+  'wird mit allen Audiodateien vom Speicher gelöscht. Das ist endgültig: kein Papierkorb, kein Rückgängig.': 'is deleted from storage together with all audio files. This is final: no recycle bin, no undo.',
+  'Noch keine Takes. Aufnahme mit R starten.': 'No takes yet. Start a recording with R.', 'Takes werden geladen …': 'Loading takes …', 'läuft': 'running', 'nicht abgeschlossen': 'not finished', 'Take endgültig löschen': 'Delete take for good',
   // Eingänge und Verbindung (Punkt 29)
   'Erstellen': 'Create',   'Nichts verbunden': 'Not connected', 'Scharf, aber nichts verbunden: es wird nichts aufgenommen': 'Armed, but nothing connected: nothing will be recorded', 'Verbunden, aber kein Signal': 'Connected, but no signal', 'Verbunden, Signal vorhanden': 'Connected, signal present', 'scharf · nichts verbunden': 'armed · not connected',
   'nichts verbunden': 'not connected', 'Verbunden mit': 'Connected to', 'Verbunden mit (NMOS-Sender, simuliert)': 'Connected to (NMOS sender, simulated)', 'Format bleibt, manuell änderbar': 'Format stays, can be changed by hand',
@@ -155,6 +175,13 @@ type Rule = [RegExp, string | ((m: RegExpMatchArray) => string)];
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 const tr = (s: string) => EXACT[s] ?? s;
 export const PATTERNS: Rule[] = [
+  [/^(.+) – folgt in einer späteren Version$/, (m) => `${tx2(m[1])} – follows in a later version`], [/^(.+): folgt in einer späteren Version$/, (m) => `${tx2(m[1])}: follows in a later version`],
+  [/^Spur erstellt: Receiver „(.+)“, jetzt per NMOS \(IS-05\) verbinden$/, (m) => `Track created: receiver "${m[1]}", now connect it via NMOS (IS-05)`],
+  [/^Verbinden per NMOS \(IS-05\): Receiver „(.+)“$/, (m) => `Connect via NMOS (IS-05): receiver "${m[1]}"`],
+  [/^Nichts verbunden\. Per NMOS \(IS-05\) mit dem Receiver „(.+)“ verbinden$/, (m) => `Not connected. Connect it via NMOS (IS-05) to the receiver "${m[1]}"`],
+  [/^Verbunden \((\d+) ch\), Receiver „(.+)“\. Die Verbindung wird per NMOS \(IS-05\) geändert$/, (m) => `Connected (${m[1]} ch), receiver "${m[2]}". The connection is changed via NMOS (IS-05)`],
+  [/^Fehler an diesem Eingang: (.+)$/, (m) => `Error on this input: ${m[1]}`],
+  [/^Backend-Fehler: (.+)$/, (m) => `Backend error: ${m[1]}`],
   [/^(Verbunden, Signal vorhanden|Verbunden, aber kein Signal) \((.+)\)$/, (m) => `${tx2(m[1])} (${m[2]})`],
   [/^(\d+)\/(\d+) verbunden( · (\d+) ohne Signal)?$/, (m) => `${m[1]}/${m[2]} connected${m[4] ? ` · ${m[4]} without signal` : ''}`],
   [/^(\d+) von (\d+) Spuren verbunden(, (\d+) ohne Signal)?(, (\d+) scharf ohne Verbindung)?$/, (m) => `${m[1]} of ${m[2]} tracks connected${m[4] ? `, ${m[4]} without signal` : ''}${m[6] ? `, ${m[6]} armed without connection` : ''}`],

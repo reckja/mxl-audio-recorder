@@ -15,5 +15,7 @@ export default defineConfig({
       { find: /^@\/lib\/(.*)$/, replacement: `${vendor}/lib/$1` },
     ],
   },
+  // Entwicklung gegen ein laufendes Backend: AREC_BACKEND=http://host:port npm run dev (gleicher Origin für die Oberfläche, Live-Modus)
+  server: process.env.AREC_BACKEND ? { proxy: { '/api': { target: process.env.AREC_BACKEND, changeOrigin: true, ws: true } } } : undefined,
   build: { outDir: 'dist', assetsInlineLimit: 100000000, cssCodeSplit: false },
 });
