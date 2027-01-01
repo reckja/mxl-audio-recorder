@@ -11,7 +11,7 @@ The repository is a Cargo workspace with two crates.
 | Crate | Content today |
 |---|---|
 | `arec` | The binary. Parses `--config <file.json>`, `--version`, `--help`, loads the settings, binds `0.0.0.0:<WEB_PORT>`, serves HTTP, handles SIGTERM and SIGINT |
-| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout), `inputs` (input slot registry and connection rules), `nmos` (NMOS node on `mxl-nmos`), `state` (files under `STATE_DIR`). The engine will live here later |
+| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout), `inputs` (input slot registry and connection rules), `nmos` (NMOS node on `mxl-nmos`), `state` (files under `STATE_DIR`), `engine` (recording engine, milestone 1, not yet started by the binary) |
 
 There is no MXL media code, audio or WebRTC code yet. `/readyz` is 503 until the registry has
 accepted the NMOS node (when a registry is configured), and ready at once without one;
@@ -26,7 +26,7 @@ flowchart LR
     subgraph core["crate arec-core (library)"]
         CFG["config: env, JSON file, defaults"]
         HTTP["http: livez, readyz, metrics"]
-        ENG["engine (planned)"]
+        ENG["engine: reader, ring, writer, takes (not wired yet)"]
     end
     CLI --> CFG
     CLI --> HTTP
@@ -58,16 +58,23 @@ flowchart LR
     LTC["LTC receiver"] --> REC
 ```
 
-## Audio path and threads (planned)
+## Audio path and threads (engine implemented in milestone 1, not yet wired)
 
 Recording:
 
-1. The recorder thread reads from the MXL ring buffer of each armed track (float32,
-   48 kHz, planar) and hands the samples to a writer thread (milestone 1).
-2. The **audio thread must not allocate, lock or log.** It never writes to disk itself
-   (contract rule V12).
-3. The **writer thread** writes one lossless mono file per channel into the library
-   (`LIBRARY_DIR`). The raw container format is `TODO_`.
+1. One **reader thread** per connected input slot reads blocks of 10 ms from the MXL flow
+   (float32, 48 kHz, planar) 50 ms behind the platform clock (sample index = TAI x 48000),
+   and stores them in a lock-free ring addressed by sample index. Missing blocks become
+   silence and are counted as gaps. It also keeps peak and RMS per channel in atomics.
+2. The **reader thread must not allocate, lock or log** (checked with a counting
+   allocator). It never writes to disk itself (contract rule V12). `RECORDER_RT_PRIORITY`
+   applies SCHED_FIFO to it.
+3. The **writer thread** drains the rings and writes one mono WAV (32-bit float, with `bext`
+   time reference and `iXML` channel name) per channel to `LIBRARY_DIR/<take-id>/`. Headers
+   are updated every second, so a crash loses at most about a second; files are split
+   before 4 GiB. If the writer falls behind, the lost samples are silence in the file and
+   are counted. The container choice is assumption A1 in the
+   [implementation plan](../IMPLEMENTATION_PLAN.md).
 4. Playback reads the files block by block from disk, never the whole file into memory,
    and feeds the sender of each track.
 5. Edits are stored as an **edit list** under `STATE_DIR` (and the library). Source files

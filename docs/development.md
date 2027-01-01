@@ -3,7 +3,10 @@
 ## Prerequisites
 
 - Rust, stable channel (`rust-toolchain.toml` selects `stable` with `rustfmt` and
-  `clippy`). Minimum supported version: 1.97 (required by `mxl-nmos`).
+  `clippy`). Minimum supported version: 1.97 (required by `mxl-nmos`; the `mxl` crate needs 1.87).
+- `git` (the `mxl` and `mxl-nmos` crates are git dependencies) and `libclang`
+  (`clang`, `libclang-dev`; the `mxl-sys` crate runs bindgen at build time). libmxl itself
+  is **not** needed to build or to run the normal tests.
 - For the UI prototype: Node.js 22 (as used by CI) and npm.
 - For the container: Docker.
 
@@ -47,7 +50,17 @@ cargo test --all
 
 Tests today: configuration (precedence, empty values, unknown keys, ports, exit code 78,
 secret redaction), HTTP routes and metrics, shutdown behaviour and exit codes
-(`crates/arec/tests/cli.rs`).
+(`crates/arec/tests/cli.rs`), and the recording engine (ring, WAV/BWF files, gap counting,
+file splitting, takes, no allocation in the reader) against a fake sine flow.
+
+Tests with real libmxl (`crates/arec-core/tests/engine_mxl.rs`) run only when
+`MXL_LIB_PATH` names the directory containing `libmxl.so.1`; otherwise they print a note and
+pass without doing anything. CI does not have libmxl, so CI does not run them. Locally:
+
+```sh
+MXL_LIB_PATH=/path/to/mxl/lib LD_LIBRARY_PATH=/path/to/mxl/lib \
+  cargo test -p arec-core --test engine_mxl -- --test-threads=2
+```
 
 Web: CI runs `npm ci` and `npm run build` in `web/` (type check plus build). There is no
 unit test runner for the UI.

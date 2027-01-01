@@ -51,6 +51,18 @@ versioning follows SemVer.
   `docs/roadmap.md`. Open: check ports against the real port overview.
 
 ### Added
+- Recording engine core (milestone 1), module `arec-core::engine`, not yet wired into the
+  binary (milestone 3): flow readers behind a `FlowSource` trait (libmxl loaded at run time,
+  fake flow for tests), real-time reader thread (no allocation, locks or logging; gaps
+  counted, never guessed; optional SCHED_FIFO from `RECORDER_RT_PRIORITY`), lock-free ring
+  addressed by sample index, writer thread with one mono 32-bit float WAV per channel
+  (BWF `bext` time reference = sample index, iXML channel name, header updates every second,
+  new part before 4 GiB), takes under `LIBRARY_DIR/<take-id>/` with `take.json`, peak/RMS
+  meters, status (gaps, write buffer fill, free space), at most 64 channels in total, TAI
+  clock check, clean shutdown. Assumptions A1-A8 in IMPLEMENTATION_PLAN.md. Tests with a fake
+  sine flow and, when `MXL_LIB_PATH` is set, with real libmxl (sample-exact).
+- Dependencies: `mxl` (Apache-2.0, git, revision pinned to the platform), `libc`, `uuid`;
+  tests: `hound`, `tempfile`.
 - Settings `MEDIAMTX_RTSP_PORT` (8974), `MEDIAMTX_WHEP_PORT` (8619),
   `MEDIAMTX_ICE_UDP_PORT` (8219), `PREVIEW_PATH_PREFIX` (`stack/audio-recorder`): parsed and
   validated, tests added (decision by Jan, 31 Dec 2026).
@@ -90,6 +102,8 @@ versioning follows SemVer.
   milestones 14-16; acceptance is now milestone 17. V1-V14 table unchanged.
 
 ### Changed
+- Minimum supported Rust version is now 1.87 (required by the `mxl` crate). The build stage
+  of `docker/Dockerfile` installs `clang` and `libclang-dev` (bindgen in `mxl-sys`).
 - Port defaults (decision by Jan, 31 Dec 2026; to be checked against the real port overview
   of the stack): `WEB_PORT` 8210 (was placeholder 8090), `NMOS_PORT` 3362 (was unset, now
   `u16`, NMOS WebSocket 3363). Example Kubernetes manifest and Dockerfile `EXPOSE` follow.

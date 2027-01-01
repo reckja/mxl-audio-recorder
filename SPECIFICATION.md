@@ -36,7 +36,8 @@ Audio-Bearbeitung mit Effekten (Vorschlag).
 - **Takt**: Der Takt ist der Sample-Index auf der Plattform-Uhr (MXL, siehe V2). Alle
   Positionen von Clips, Markern und Timecode beziehen sich darauf.
 - **Interne Ablage**: Pro Kanal wird eine Mono-Datei geschrieben, auch bei Multichannel-
-  Blöcken. Aufnahme speichert verlustfrei; Containerformat der Rohdaten: TODO_.
+  Blöcken. Aufnahme speichert verlustfrei; Containerformat der Rohdaten: TODO_ (Annahme A1 in
+  IMPLEMENTATION_PLAN.md: Mono-WAV 32 Bit Float mit `bext`/`iXML`, neuer Teil vor 4 GiB).
 - Mehrkanaldateien entstehen nur beim Export (Abschnitt 9).
 - Mono-Spuren haben keinen Einklapp-Pfeil. Aufklappen gibt es nur bei Multichannel-Blöcken.
 
@@ -503,7 +504,8 @@ Spezifikation darf Abhören und Hörweg sagen.
 - Offen: ICE-Port und TURN, gemeinsames Crate mit aPlay, und die Prüfung der Ports gegen die
   echte Port-Übersicht des Stacks (welche Port-Paare wirklich frei sind).
 - Quellenangabe: Wird Code aus dem MXL Audio Mixer (MIT) übernommen, gehört er in
-  THIRD_PARTY_NOTICES.md. Das ist noch nicht geschehen.
+  THIRD_PARTY_NOTICES.md. Für die Aufnahme-Engine (Milestone 1) ist das geschehen; für den
+  Hörweg noch nicht.
 - Prototyp: Mithören steht standardmässig auf **"noch nicht aktiv (Vorschau)"**, es kommt
   kein Ton. Die Kopfhörer-Knöpfe bleiben bedienbar. Die Testauswahl im Menü ist klar als
   "Test" beschriftet: "bereit", "Strom noch nicht da (WHEP 404)", "Server nicht erreichbar

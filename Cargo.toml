@@ -15,9 +15,15 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 serde_json = "1"
 tower = { version = "0.5", features = ["util"] }
+libc = "0.2"
+# Official MXL Rust bindings at the platform pin (release/v1.1 218ddaa). libmxl itself is
+# loaded at run time (feature mxl-not-built), so building needs no libmxl.
+mxl = { git = "https://github.com/dmf-mxl/mxl", rev = "218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7", features = ["mxl-not-built"] }
+hound = "3.5"
+tempfile = "3"
 mxl-nmos = { git = "https://github.com/LeeO86/mxl-nmos", tag = "v0.1.2" }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
-uuid = { version = "1", features = ["v5"] }
+uuid = { version = "1", features = ["v4", "v5"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
