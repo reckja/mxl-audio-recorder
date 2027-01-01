@@ -769,8 +769,12 @@ impl Recorder {
     }
 
     pub(crate) fn publish(&self, v: Value) {
-        // `send` never waits; without receivers it only drops the message.
-        let _ = self.events.send(Arc::from(v.to_string()));
+        self.publish_raw(Arc::from(v.to_string()));
+    }
+
+    /// `send` never waits; without receivers it only drops the message.
+    pub(crate) fn publish_raw(&self, message: Arc<str>) {
+        let _ = self.events.send(message);
     }
 
     /// Counts a WebSocket client until the guard is dropped.

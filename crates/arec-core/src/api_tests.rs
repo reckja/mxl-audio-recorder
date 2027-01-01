@@ -920,10 +920,10 @@ async fn a_stalled_client_is_dropped_and_never_holds_anything_up() {
     until("counted", || async { r.rec.ws_clients() == 1 }).await;
 
     // Far more data than the socket buffers and the broadcast buffer hold.
-    let blob = "x".repeat(8192);
+    let message: Arc<str> = Arc::from(json!({"type": "test", "pad": "x".repeat(8192)}).to_string());
     let t0 = Instant::now();
-    for i in 0..20_000 {
-        r.rec.publish(json!({"type": "test", "n": i, "pad": blob}));
+    for _ in 0..20_000 {
+        r.rec.publish_raw(message.clone());
     }
     assert!(
         t0.elapsed() < Duration::from_secs(5),
