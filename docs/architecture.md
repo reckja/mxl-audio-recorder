@@ -36,7 +36,8 @@ flowchart LR
 
 ## Planned overall structure
 
-aRec follows one principle: **one receiver per track** for recording and **one sender per
+aRec follows one principle: **one receiver per track** (an input slot without a fixed
+channel count) for recording and **one sender per
 track** for playback, plus a **timecode receiver**. It shares the platform contract
 V1-V14 with its sister project, the MXL audio player (aPlay).
 
@@ -140,8 +141,20 @@ Details from the specification:
 
 ## NMOS and MXL (planned, milestone 2)
 
-- One NMOS receiver per track connects to an MXL audio flow; the channel count of the flow
-  decides the format of the track. One NMOS sender per track publishes a flow in the
+- One NMOS receiver per track connects to an MXL audio flow. The receiver has **no fixed
+  channel count**: it is an input slot. There is no fixed number of slots and no
+  setting for it: each new track (*Create track*) creates a new receiver, registered with
+  the registry at creation, and deleting a track removes it. The 64-channel limit applies to
+  the sum of connected channels, not to the number of slots. Technical upper limit of the
+  slot count, how IS-04 announces and removes a receiver at runtime (new version,
+  deregistration) and whether connections are released cleanly on removal: `TODO_`. On an IS-05 activation the recorder
+  reads the flow description and takes the channel count; the track format, width and
+  (if the user has not set one) the name follow from the connection (specification 3.6).
+  Receiver capabilities in IS-04 (audio, float32, 48 kHz, 1 to 64 channels) and the way the
+  AMX reports this are `TODO_`. Slot IDs come from `NMOS_SEED`, are created once when the track is created and never depend on the position;
+  the receiver label scheme is `TODO_` (the platform connects by label: breaking change).
+  A connection change is refused or deferred while the track is armed or recording, and in
+  show mode (how: `TODO_`). One NMOS sender per track publishes a flow in the
   output domain (`MXL_OUTPUT_DOMAIN_DIR`, `MXL_OUTPUT_DOMAIN_ID`). An additional receiver
   takes the timecode.
 - IDs are derived deterministically from `NMOS_SEED`; only IP literals are announced;

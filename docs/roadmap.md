@@ -22,7 +22,7 @@ The milestone numbers are those of
 |---|---|---|---|
 | 0 | Scaffold | Workspace, config, `/livez`, `/readyz`, `/metrics`, SIGTERM, Docker, CI | In progress (current state) |
 | 1 | Engine core | Read MXL, recorder and writer thread, one mono file per channel, clock as sample index | Open |
-| 2 | NMOS | Receiver and sender per track, health, metrics and shutdown complete | Open |
+| 2 | NMOS | Receiver (input slot without fixed channel count, format from the connection) and sender per track, health, metrics and shutdown complete | Open |
 | 3 | API and WebSocket | Transport, meters, live peaks | Open |
 | 4 | Web UI | Connect the prototype in `web/` to the backend | Open |
 | 5 | Takes | Take dialog with name suggestion, take automation, library, markers, clip status good/bad, take back from library to timeline, side panel | Open |
@@ -80,6 +80,9 @@ Technical, still `TODO_`:
 - Metrics for ring recording, writer thread, buffer and free space (V7); names of the CPU,
   RAM and write buffer display (8.3).
 - Channel order of 5.1.4 and 7.1.4 (2.1); iXML field names for ambisonics.
+- Input slots without a fixed track width (3.6): upper limit of the slot count, adding and removing receivers at
+  runtime in IS-04, receiver label scheme (breaking change), IS-04 caps, AMX reporting in NMOS (check in the AMX implementation and
+  adopt), channel names, forbidden activation, over 64 channels.
 - Downmix: preset JSON structure and path prefix of `/downmix`, ambisonics downmix, 4.0
   quadro in the preset.
 - Overwrite: behaviour with several affected clips (3.3).

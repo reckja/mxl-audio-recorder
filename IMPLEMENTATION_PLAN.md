@@ -20,7 +20,7 @@ keinen Milestone.
 |---|---|---|---|
 | 0 | Scaffold | Workspace, Config, /livez /readyz /metrics, SIGTERM, Docker, CI | in Arbeit (dieser Stand) |
 | 1 | Engine-Kern | MXL lesen, Record-Writer-Thread, Mono-Datei pro Kanal, Takt als Sample-Index | offen |
-| 2 | NMOS | Receiver/Sender je Spur, Health/Metrics/Shutdown vollständig | offen |
+| 2 | NMOS | Receiver (Eingangs-Slot ohne feste Kanalzahl, Format aus der Verbindung, SPECIFICATION 3.6) und Sender je Spur, Health/Metrics/Shutdown vollständig | offen |
 | 3 | API + WebSocket | Transport, Meter, Live-Peaks | offen |
 | 4 | Web-UI | Anbindung des Prototyps in `web/` (Prototyp simuliert alles) | offen |
 | 5 | Takes | Take-Dialog mit Namensvorschlag, Take-Automatik, Bibliothek, Marker; Clip-Status gut/schlecht pro Clip (5.1), Take aus der Library zurück auf die Timeline (5.2), Seitenpanel | offen |
@@ -47,7 +47,7 @@ Takes, Writer und Freispeicher-Metriken; die Modi (13) sperren zuletzt die Funkt
 
 Regeltexte gekürzt aus dem aPlay-Plattformvertrag (Projektdokument `claude/SPECIFICATION.md`
 von aPlay), angepasst auf aRec: Präfix `mxl_recorder_`, `RECORDER_RT_PRIORITY`, Sender und
-Receiver pro Spur, dazu ein Receiver für Timecode.
+Receiver pro Spur (Eingangs-Slot ohne feste Kanalzahl, SPECIFICATION 3.6), dazu ein Receiver für Timecode.
 
 Statuslogik: "erfüllt" nur, wenn Code UND ein Test existieren und die ganze Regel abdeckt.
 Teilweise Abdeckung ist "Lücke" mit Vermerk, was existiert. Stand: Milestone 0, keine Regel

@@ -8,7 +8,7 @@ Terms used throughout aRec. The normative definitions are in sections 2 to 10 of
 | Term | Meaning |
 |---|---|
 | **Group** | An ordering group of tracks, for example *Audience*, *Playback*, *Drums*. A track is placed into a group by dragging. Group and track each have their own colour. |
-| **Track** | A mono channel or a multichannel **block**. Every track has one NMOS receiver (recording input) and one NMOS sender (playback output). |
+| **Track** | A mono channel or a multichannel **block**. Every track has one NMOS receiver (recording input, an [input slot](#input-slots-without-a-fixed-track-width)) and one NMOS sender (playback output). |
 | **Block** | A track with more than one channel (stereo, 5.1, and so on). Only blocks can be unfolded. Mono tracks have no fold arrow. |
 | **Channel** | One channel of an unfolded block. |
 
@@ -23,8 +23,8 @@ Editing works on three **levels**: group, block and channel.
 
 ## Formats
 
-The format of a track follows from its flow (the channel count of the flow). The choice in
-the UI applies to empty tracks. The order below is used for display, monitoring, CSV and
+The format of a track follows from its connection (the channel count of the connected
+flow). The manual choice in the UI applies only to tracks whose input slot is not connected. The order below is used for display, monitoring, CSV and
 export.
 
 | Format | Channels | Order |
@@ -48,6 +48,51 @@ export.
 Internally every channel is written as its own mono file, also for multichannel blocks.
 The container format of the raw files is `TODO_`. Multichannel files only appear at
 export (BWF and RF64 WAV).
+
+## Input slots without a fixed track width
+
+Proposal by Jan (31 Dec 2026), specification section 3.6. Every track created with
+*Create track* is an **input slot**: a new NMOS receiver, registered at creation and removed
+when the track is deleted. There is no fixed number of slots and no setting for it (technical
+upper limit `TODO_`). Each receiver has no fixed channel count (audio, float32, 48 kHz, 1 to 64 channels). You route anything
+to a slot; the recorder reads the channel count of the connected flow and sets up the
+track format and width accordingly. This saves configuration time. The MXL audio mixer
+already works this way; how it reports this in NMOS is unknown (`TODO_`: check in the AMX
+implementation and adopt).
+
+| Channels | Format |
+|---|---|
+| 1 | Mono |
+| 2 | Stereo |
+| 3 | 3.0 |
+| 4 | 4.0 Quadro |
+| 6 | 5.1 |
+| 8 | 7.1 |
+| 10 | 5.1.4 |
+| 12 | 7.1.4 |
+| other N | block "N ch" without surround meaning (channels are single, mono files) |
+
+- Ambisonics is never detected; it can only be chosen by hand.
+- Not connected: the slot is empty and the track shows "nothing connected".
+- The UI shows three states per track (in the prototype as a dot in the track header): "nothing connected" (IS-05 not active),
+  "connected" (sender known), and separately "signal" or "connected, but no signal" (level
+  below a threshold for some time; threshold and duration `TODO_`). An armed track without a
+  connection is clearly marked, and *Arm all* reports the number of unconnected tracks.
+  Recording is never blocked by this. Name of the metric and API state per track: `TODO_`.
+- The name is taken from the label of the connected sender (or flow), only as long as the
+  user has not set a name. Channel names from the flow: `TODO_`.
+- The connection can only be changed in edit mode and only while the track is neither
+  armed nor recording. It is locked in show mode.
+- If the source disappears during a recording, the recording goes on; the gap (silence) is
+  counted and reported, never guessed.
+- The track format follows the current connection; clips keep their own format
+  (proposal). Manual format choice and the CSV column *format* apply to unconnected slots
+  only.
+- The sum of all connected channels is at most 64 (this limit is not a limit on the number of slots); a connection beyond that is rejected
+  (details `TODO_`).
+- Slot IDs derive from `NMOS_SEED`, are created once when the track is created and never depend on the position. How a receiver is added or removed at runtime in IS-04 and whether connections are released cleanly: `TODO_`. The receiver label scheme is
+  `TODO_` (proposal `<Recorder> Input N`). The platform connects by label, so a new scheme is
+  a breaking change.
 
 ## Takes and clips
 
@@ -81,7 +126,7 @@ Markers can be set, renamed and deleted. They are also the boundaries for export
 | Purpose | Prepare, cut, configure. Default (proposal) | Live operation |
 | Record, stop, play | yes | yes |
 | Arm, monitoring, set markers, pass-through | yes | yes |
-| Editing (cut, move, gain), export, format change, CSV format import | yes | locked |
+| Editing (cut, move, gain), export, format change, CSV format import, changing an input connection | yes | locked |
 | Ring recording, delete markers, learn and assign functions | yes | locked |
 | Editing while recording | yes, with a separate cut cursor | locked |
 

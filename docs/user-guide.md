@@ -77,23 +77,44 @@ After the stop the take dialog opens.
 
 ## Tracks, groups and formats
 
-- **+ Create group** and **+ Create track** (toolbar) open small dialogs. A new track asks
-  for name, format, group and input (in the prototype a mock list of flows).
+- **+ Create group** and **+ Create track** (toolbar) open small dialogs. A new track is a
+  new input without a fixed width (named "MXL Flow NN" by default, nothing connected yet).
+  Its format follows the connection once a sender is routed onto it.
 - Drag a track by its grip to reorder it or to put it into a group. Groups can be
   folded.
 - Click a **name** to rename it. Click the **colour strip** to change the colour. Click
-  the **format field** to change the format (empty tracks only, edit mode only). A click on
+  the **format field** to change the format (only while the input is not connected, edit
+  mode only). A click on
   the rest of the row selects the track.
 - Each track row has **R** (arm), **M** (mute), **S** (solo), the pass-through switch and
   the headphone button (monitoring). Groups have the same buttons for all their tracks.
 - Blocks have a fold arrow that shows the channel rows. Mono tracks have none.
 - Formats: mono, stereo, 3.0, 4.0 quadro, 4.0 ambisonics, 5.1, 7.1, 5.1.4, 7.1.4.
+- **Input per track**: every track is one input without a fixed width. The chip *Connected
+  with* in the track header lists the available senders (simulated in the prototype) with
+  their channel count, plus "nothing connected". The format follows the channel count
+  (1 mono, 2 stereo, 3 → 3.0, 4 → 4.0 quadro, 6 → 5.1, 8 → 7.1, 10 → 5.1.4, 12 → 7.1.4, any
+  other number an "N ch" block; ambisonics only by hand). The track takes the sender's name
+  as long as you have not renamed it. All connected channels together are limited to 64.
+  The connection can only be changed in edit mode and only on a track that is neither armed
+  nor recording. Clips keep the format they were recorded in and show a small format badge
+  when it differs from the track. See
+  [concepts.md](concepts.md#input-slots-without-a-fixed-track-width).
+- **Connection status** (a dot behind the format badge, read-only, also visible in show
+  mode): grey ring = nothing connected, green = connected with signal (the sender name is
+  the tooltip), orange = connected but no signal for about two seconds (simulated), red
+  frame "armed · nothing connected" = armed track without a connection. A group header shows
+  "x/y connected · n without signal". *Arm all* reports how many tracks are not connected.
+  Recording is never blocked.
+  ![Inputs and connection status](screenshots/inputs.png)
+
 - The track list width is adjustable by dragging the grip in its header (double-click
   restores the default).
 - **Names and formats as CSV**: menu, *Names (CSV) export / import...*. Columns: number,
   NMOS UUID (optional), name, group, format. The preview lists each row; faulty rows are
-  reported and the rest is applied. Format changes work only for empty tracks and are
-  locked in show mode. Encoding and separator are `TODO_`.
+  reported and the rest is applied. A format can be changed only for tracks whose input is
+  not connected (otherwise the row error "follows the connection") and is locked in show
+  mode. Encoding and separator are `TODO_`.
 - Level meters are vertical. A mono channel has one bar, multichannel tracks have narrow
   bars side by side. The meters always show the channels, not the monitoring downmix.
 - Row height: menu, *View*, *Row height* (compact, normal, large).
@@ -296,7 +317,7 @@ Use the mode switch in the top bar. Switching back to edit mode asks for confirm
 ![Show mode](screenshots/show-mode.png)
 
 In **show mode** a banner appears and what could endanger a recording is locked: format,
-groups, routing, cut, move, delete take, delete marker, ring recording, auto-take, export,
+groups, routing (input connection), cut, move, delete take, delete marker, ring recording, auto-take, export,
 learn and assignments. Locked controls say "Locked in show mode". Still free: record,
 stop, play, set marker, arm, pass-through, monitoring, meters, library sorting and
 **Keep centred**.

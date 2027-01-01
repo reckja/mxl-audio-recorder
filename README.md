@@ -46,6 +46,8 @@ Taken from [SPECIFICATION.md](SPECIFICATION.md); see there for details and open 
   before and during recording, overwrite at the cursor.
 - Ring recording limited by time or storage, with protection for good takes.
 - Pass-through of an armed track's input to its sender.
+- NMOS inputs without a fixed width: create a track, route any sender onto it, and the format,
+  channel count and name follow the connection. A status dot shows whether a stream is routed.
 
 **Takes and library**
 - Take dialog after stop (keep, bad take, delete with confirmation, note as a marker).

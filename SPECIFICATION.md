@@ -29,6 +29,9 @@ Audio-Bearbeitung mit Effekten (Vorschlag).
   **7.1.4**. Kanalreihenfolge siehe 2.1.
 - **Kanal**: ein einzelner Kanal eines aufgeklappten Blocks.
 - Insgesamt bis zu 64 Kanäle.
+- **Eingangs-Slot**: ein NMOS-Receiver ohne feste Kanalzahl (Abschnitt 3.6). Die Spur, die
+  zu einem Slot gehört, übernimmt Kanalzahl, Format und (optional) Namen aus der
+  Verbindung.
 - Eingang und Ausgang: float32, 48 kHz, planare Ringpuffer (MXL).
 - **Takt**: Der Takt ist der Sample-Index auf der Plattform-Uhr (MXL, siehe V2). Alle
   Positionen von Clips, Markern und Timecode beziehen sich darauf.
@@ -58,14 +61,15 @@ Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
   werden (Feldnamen: TODO_), damit Folgeprogramme es erkennen.
 - Die Formate stehen überall zur Wahl, wo Formate gewählt werden: Formatfeld der Spur,
   Spur erstellen, CSV-Import, Export.
-- Das Format einer Spur bestimmt sich aus dem Flow (3); die Wahl in der Oberfläche
-  gilt für leere Spuren.
+- Das Format einer Spur bestimmt sich aus dem Flow (3.6). Die manuelle Wahl in der
+  Oberfläche gilt nur für Spuren, deren Slot nicht verbunden ist (3.6).
 
 ## 3. Aufnahme
 
-- Pro Spur MUSS ein NMOS-Receiver existieren, der mit einem MXL-Audio-Flow verbunden wird.
-  Der Eingang einer Spur ist direkt der MXL/NMOS-Flow des Receivers. Die Kanalzahl des
-  Flows bestimmt das Format der Spur.
+- Pro Spur MUSS ein NMOS-Receiver existieren (Eingangs-Slot, 3.6), der mit einem
+  MXL-Audio-Flow verbunden wird. Der Eingang einer Spur ist direkt der MXL/NMOS-Flow des
+  Receivers. Der Receiver hat **keine feste Kanalzahl**: Die Kanalzahl des verbundenen
+  Flows bestimmt das Format der Spur (3.6).
 - Der Aufnahmepfad liest aus dem MXL-Ringpuffer und übergibt die Daten in einen
   Writer-Thread (Milestone 1). Der Audio-Thread DARF NICHT allokieren, sperren oder loggen.
 - Priorität des Recorder-Threads: `RECORDER_RT_PRIORITY` (`off` oder 1-49, Standard `off`).
@@ -137,6 +141,90 @@ Offene Fragen:
 - Wo wird der Wert gespeichert (Edit-Liste, Take, Spur) und gilt er pro Kanal oder pro Block?
 - Wie verhält sich der Wert zu Clips, die verschoben wurden, und zu Schnitten?
 - Vorzeichenkonvention und Anzeigeeinheit (Samples, ms)?
+
+### 3.6 Eingänge ohne feste Spurbreite (Wunsch von Jan, 31.12.2026)
+
+Ziel: Konfigurationszeit sparen. Der Benutzer legt keine Kanalzahl und kein Format pro
+Eingang fest; er routet beliebiges auf einen freien Eingang, und der Recorder richtet die
+Spur danach ein. Der Audio-Mixer (AMX) der Plattform arbeitet bereits so (Eingänge
+unabhängig von der Kanalzahl). Wie der AMX das in NMOS meldet, ist nicht bekannt:
+`TODO_` (bei der AMX-Implementierung nachsehen und übernehmen).
+
+**Eingangs-Slots**
+
+- Es gibt **keine feste Zahl** von Eingangs-Slots und keine Einstellung dafür. Slots
+  entstehen mit **Spur erstellen** (6.4): Jede neue Spur ist ein neuer NMOS-Receiver ohne
+  feste Breite. Er wird beim Anlegen bei der Registry registriert. Das **Löschen einer
+  Spur entfernt den Receiver**. Technische Obergrenze der Slot-Zahl: `TODO_`.
+- Die 64-Kanal-Grenze (Abschnitt 2) gilt für die **Summe der Kanäle aller verbundenen
+  Slots**, nicht für die Zahl der Slots.
+- Jeder Slot hat einen **stabilen Schlüssel**, der **einmal beim Anlegen** erzeugt wird
+  (wie bei den Ausgängen von aPlay). Die IDs werden aus `NMOS_SEED` abgeleitet
+  (Plattform-Vertrag V3) und hängen NIE von der Position in der Oberfläche ab.
+- Anlegen und Entfernen eines Receivers zur Laufzeit in IS-04 (neue Version anmelden,
+  abmelden) und ob bestehende Verbindungen beim Entfernen sauber gelöst werden: `TODO_`.
+- Receiver-Label-Schema: `TODO_` (Vorschlag `<Recorder> Eingang N`). Die Plattform
+  verbindet über Labels. Ein neues Schema ist deshalb eine **Breaking Change** und MUSS im
+  CHANGELOG stehen.
+- Fähigkeiten der Receiver (IS-04): Audio, float32, 48 kHz, Kanalzahl 1 bis 64. Wie das
+  in den Receiver-Caps ausgedrückt wird: `TODO_` (mit der AMX-Implementierung und der
+  NMOS-Bibliothek prüfen).
+
+**Beim Verbinden (IS-05-Aktivierung)**
+
+- Der Recorder liest die Beschreibung des verbundenen Flows und bestimmt die Kanalzahl.
+  Das Spurformat folgt daraus automatisch:
+
+  | Kanäle | Format |
+  |---|---|
+  | 1 | Mono |
+  | 2 | Stereo |
+  | 3 | 3.0 |
+  | 4 | 4.0 Quadro |
+  | 6 | 5.1 |
+  | 8 | 7.1 |
+  | 10 | 5.1.4 |
+  | 12 | 7.1.4 |
+  | andere Zahl N | Block "N ch" ohne Surround-Bedeutung |
+
+- 4.0 Ambisonics wird nie automatisch erkannt; es ist nur manuell wählbar (siehe unten).
+- Ein Block "N ch" hat keine Kanalbezeichnungen und keine Downmix-Bedeutung (8.1): die
+  Kanäle sind einzeln, die interne Ablage bleibt eine Mono-Datei pro Kanal (2).
+- **Nicht verbunden**: Der Slot ist leer, die Spur zeigt "nichts verbunden".
+- **Anzeige pro Spur** (Ergänzung von Jan, 31.12.2026; Oberfläche siehe 13.1): drei
+  Zustände. "Nichts verbunden" (IS-05 nicht aktiv), "verbunden" (Sender bekannt) und davon
+  getrennt "Signal" bzw. "verbunden, aber kein Signal" (Pegel seit einer Schwelle unter
+  dem Grenzwert; Schwelle und Dauer: `TODO_`). Eine **scharfgeschaltete Spur ohne
+  Verbindung** wird deutlich markiert. **Alle scharf** meldet die Zahl der nicht
+  verbundenen Spuren. Die Aufnahme wird dadurch **nie blockiert**.
+- Metrik und API-Zustand pro Spur (verbunden, Signal): Name `TODO_`.
+- Summe über 64 Kanäle: Die Verbindung wird abgelehnt, der Benutzer bekommt eine Meldung.
+  Wie die Ablehnung im IS-05 aussieht und der Wortlaut: `TODO_`.
+
+**Name**
+
+- Der Spurname wird aus dem Label des verbundenen Senders (oder, falls es fehlt, des
+  Flows) übernommen, **nur solange der Name nicht vom Benutzer vergeben wurde**. Danach ist
+  er frei änderbar (6.4) und wird von einer neuen Verbindung nicht mehr überschrieben.
+- Kanalnamen aus der Flow-Beschreibung, falls vorhanden: `TODO_` (Quelle und
+  Abbildung prüfen).
+
+**Format und Clips**
+
+- Das Format der Spur folgt der **aktuellen Verbindung**. Bereits aufgenommene Clips
+  behalten ihr eigenes Format (Vorschlag).
+- Die manuelle Formatwahl (Oberfläche, CSV) gilt nur für **nicht verbundene** Slots. Bei
+  einem verbundenen Slot ist ein Format in der CSV ein **Zeilenfehler** "folgt der
+  Verbindung" (6.4).
+
+**Sperren und Ausfall**
+
+- Die Verbindung eines Slots darf nur im **Edit-Modus** geändert werden und nur, wenn die
+  Spur **nicht scharf** ist und **nicht aufnimmt**. Im Show-Modus ist sie gesperrt (10).
+  Wie eine Aktivierung abgelehnt oder verschoben wird, die dagegen verstößt: `TODO_`.
+- Fällt die Quelle während der Aufnahme weg, läuft die Aufnahme weiter. Die Lücke (Stille)
+  wird gezählt und gemeldet, wie bei Lücken im MXL-Flow. Es wird nicht geraten oder
+  stillschweigend ersetzt (Prinzip wie in 3.5: deutlich melden).
 
 ## 4. Wiedergabe
 
@@ -253,7 +341,7 @@ Offene Fragen:
 - Es gibt die Knöpfe **Gruppe erstellen** und **Spur erstellen**; ein Zahnrad-Menü gibt es
   nicht.
 - Der Spurname wird per Einzelklick auf den Namen bearbeitet, das Format per Klick auf das
-  Formatfeld (nur bei leeren Spuren und im Edit-Modus), die Farbe per Klick auf den
+  Formatfeld (nur bei nicht verbundenen Slots und im Edit-Modus, 3.6), die Farbe per Klick auf den
   Farbstreifen. Ein Klick auf die übrige Zeile wählt die Spur. Gruppe und Spur haben je
   eine eigene Farbe.
 - Die **Spurliste links** ist breiter als bisher, besonders der Gruppenkopf. Die Breite ist per
@@ -265,8 +353,9 @@ Offene Fragen:
   (optional), Name, Gruppe, **Format** (Mono, Stereo, 3.0, 4.0 Quadro, 4.0 Ambisonics, 5.1,
   7.1, 5.1.4, 7.1.4). Die Zuordnung läuft über die Spurnummer oder die NMOS-UUID.
   Dateikodierung und Trennzeichen: TODO_.
-  - Das Format lässt sich per CSV nur bei **leeren Spuren** ändern. Sonst gibt die
-    Importvorschau einen **Zeilenfehler**; die übrigen Zeilen werden angewendet.
+  - Das Format lässt sich per CSV nur bei **nicht verbundenen Slots** ändern. Bei einem
+    verbundenen Slot gibt die Importvorschau den **Zeilenfehler** "folgt der Verbindung"
+    (3.6); die übrigen Zeilen werden angewendet.
   - Im Show-Modus ist der CSV-Import des Formats gesperrt.
 
 ### 6.5 Bearbeiten während der Aufnahme (Schnittcursor)
@@ -476,6 +565,7 @@ zeigt; Cursor und Pegelanzeigen laufen dem Ton voraus. Die Kompensation lässt d
   - Ringaufnahme ist gesperrt (3.1).
   - Marker löschen ist gesperrt, Marker setzen bleibt erlaubt (5).
   - Das Format einer Spur ist nur im Edit-Modus änderbar (6.4), ebenso das Format per CSV.
+  - Die Verbindung eines Eingangs-Slots ist gesperrt (3.6).
   - Bearbeiten während der Aufnahme ist im Show-Modus gesperrt (6.5).
   - Export ist nur im Edit-Modus möglich (9.2).
   - Lernen und Zuordnen von Funktionen nur im Edit-Modus (6.7).
@@ -563,6 +653,10 @@ Exit-Code 143.
 - **Handbuch**: Ein Knopf öffnet ein Markdown-Handbuch in einem neuen Fenster, Aufbau wie
   beim Player (aPlay-Spezifikation nachsehen; steht dort nichts, ein einfaches
   Inhaltsverzeichnis). Zweisprachig, nur Bedienung, Technik später. Ort der Dateien: TODO_.
+- **Verbindungsanzeige pro Spur** (3.6): drei Zustände "nichts verbunden", "verbunden" und
+  "kein Signal" bzw. "Signal"; scharfe Spur ohne Verbindung deutlich markiert; **Alle scharf**
+  nennt die Zahl der nicht verbundenen Spuren und blockiert nie. Darstellung (Symbol,
+  Farbe, Text): `TODO_`.
 - Spurlisten-Breite, Gruppenbalken, Clip-Farben: 6.2 und 6.4. Mithören-Panel: 8.1.
 
 ## 14. Sicherheit und Betrieb
@@ -583,6 +677,12 @@ Technisch offen (`TODO_`):
 - Metriken zu Ringaufnahme, Schreib-Thread, Puffer, freiem Speicher (V7); Namen der CPU-/
   RAM-/Schreibpuffer-Anzeige (8.3)
 - Kanalreihenfolge von 5.1.4 und 7.1.4 (2.1); iXML-Feldnamen für Ambisonics
+- Eingänge ohne feste Spurbreite (3.6): Schwelle und Dauer für "kein Signal", Name von
+  Metrik und API-Zustand der Verbindung pro Spur, technische Obergrenze der Slot-Zahl, Receiver
+  zur Laufzeit anlegen/entfernen in IS-04 (Verbindungen sauber lösen), Label-Schema der
+  Receiver, Receiver-Caps in IS-04, Meldung des AMX in NMOS (bei der AMX-Implementierung
+  nachsehen und übernehmen), Kanalnamen aus dem Flow, Ablehnung/Verschiebung einer
+  gesperrten Aktivierung, Ablehnung bei mehr als 64 Kanälen
 - Downmix: Preset-JSON-Aufbau und Präfix der Pfade `/downmix` (8.1), Downmix von
   Ambisonics, 4.0 Quadro im Preset
 - Überschreiben: Verhalten bei mehreren betroffenen Clips (3.3)

@@ -6,6 +6,16 @@ versioning follows SemVer.
 ## [Unreleased]
 
 ### Documentation
+- Concept "NMOS inputs without a fixed track width" (request by Jan, 31 Dec 2026; item 29):
+  one input slot per track (created with *Create track*, no fixed slot count), each an NMOS receiver without a fixed channel count, registered at creation and removed with the track; format,
+  width and name follow the connection; locks while armed/recording and in show mode;
+  source loss counted as a gap; connection indicator per track (nothing connected /
+  connected / no signal, warning for armed unconnected tracks, *Arm all* counts them, never
+  blocks recording; metric/API name `TODO_`); CSV format only for unconnected slots. In
+  SPECIFICATION.md (2, 3, 3.6, 6.4, 10, 11, 15), `docs/concepts.md`, `architecture.md`,
+  `user-guide.md`, `configuration.md`, `roadmap.md`, IMPLEMENTATION_PLAN.md. Open (`TODO_`):
+  slot count upper limit, receiver add/remove at runtime in IS-04, receiver label scheme (breaking change for label-based routing),
+  IS-04 caps, AMX reporting in NMOS, channel names, rejected activations, over 64 channels.
 - `docs/`: table of contents, concepts, architecture (with Mermaid diagrams), user guide for
   the web UI, configuration reference, development guide and roadmap, in English. The
   specification stays German and is linked.
