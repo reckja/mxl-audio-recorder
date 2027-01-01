@@ -145,10 +145,13 @@ fn start_flow(lib: &std::path::Path) -> Flow {
             let mut access = writer.open_samples(head, BLOCK as usize).expect("open");
             for c in 0..CHANNELS {
                 let (a, b) = access.channel_data_mut(c).unwrap();
-                for (i, dst) in
-                    (head - BLOCK..).zip(a.chunks_exact_mut(4).chain(b.chunks_exact_mut(4)))
-                {
-                    dst.copy_from_slice(&sample(c, i).to_le_bytes());
+                for (i, dst) in (head - BLOCK..).zip(
+                    a.as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .chain(b.as_chunks_mut::<4>().0.iter_mut()),
+                ) {
+                    *dst = sample(c, i).to_le_bytes();
                 }
             }
             access.commit().expect("commit");

@@ -1,6 +1,7 @@
 # Implementierungsplan aRec
 
 Status ehrlich geführt: Milestone 0 ist der Scaffold, Milestone 1 ist der Engine-Kern (Branch `m1-engine-core`), alles andere offen.
+Status ehrlich geführt: Milestone 0 ist das Scaffold, Milestone 2 ist zur Hälfte umgesetzt (Receiver-Teil, Branch `m2-nmos-inputs`), alles andere offen.
 Die Milestone-Nummern werden in SPECIFICATION.md referenziert.
 
 Der Prototyp in `web/` (React, auf Basis von audio-ui, MIT) simuliert die Bedienung
@@ -21,6 +22,8 @@ keinen Milestone.
 | 0 | Scaffold | Workspace, Config, /livez /readyz /metrics, SIGTERM, Docker, CI | in Arbeit (dieser Stand) |
 | 1 | Engine-Kern | MXL lesen, Record-Writer-Thread, Mono-Datei pro Kanal, Takt als Sample-Index | umgesetzt im Modul `engine` (`crates/arec-core/src/engine/`), getestet mit Attrappe und mit echtem libmxl (nur lokal, `MXL_LIB_PATH`). Nicht verdrahtet: kein Aufruf aus `main.rs`, keine HTTP-/WebSocket-Schnittstelle, keine Metriken (Milestone 3). Annahmen: A1 bis A8 unten |
 | 2 | NMOS | Receiver (Eingangs-Slot ohne feste Kanalzahl, Format aus der Verbindung, SPECIFICATION 3.6) und Sender je Spur, Health/Metrics/Shutdown vollständig | offen |
+| 1 | Engine-Kern | MXL lesen, Record-Writer-Thread, Mono-Datei pro Kanal, Takt als Sample-Index | offen |
+| 2 | NMOS | Receiver (Eingangs-Slot ohne feste Kanalzahl, Format aus der Verbindung, SPECIFICATION 3.6) und Sender je Spur, Health/Metrics/Shutdown vollständig | in Arbeit: **Receiver-Teil umgesetzt** (Slot-Registry, IS-04/IS-05, Registrierung, Persistenz, `/readyz`, Shutdown; Abschnitt "Milestone 2, Stand"). Offen: Sender je Spur, Anbindung der Engine (`FlowAttach`), Metriken |
 | 3 | API + WebSocket | Transport, Meter, Live-Peaks | offen |
 | 4 | Web-UI | Anbindung des Prototyps in `web/` (Prototyp simuliert alles) | offen |
 | 5 | Takes | Take-Dialog mit Namensvorschlag, Take-Automatik, Bibliothek, Marker; Clip-Status gut/schlecht pro Clip (5.1), Take aus der Library zurück auf die Timeline (5.2), Seitenpanel | offen |
@@ -52,6 +55,8 @@ Receiver pro Spur (Eingangs-Slot ohne feste Kanalzahl, SPECIFICATION 3.6), dazu 
 Statuslogik: "erfüllt" nur, wenn Code UND ein Test existieren und die ganze Regel abdeckt.
 Teilweise Abdeckung ist "Lücke" mit Vermerk, was existiert. Stand: Milestone 1, keine Regel
 ist vollständig erfüllt. N/A gibt es derzeit nicht.
+Teilweise Abdeckung ist "Lücke" mit Vermerk, was existiert. Stand: Milestone 0 und Receiver-Teil
+von Milestone 2. N/A gibt es derzeit nicht.
 
 | ID | Regel | Status | Evidenz |
 |---|---|---|---|
@@ -64,6 +69,14 @@ ist vollständig erfüllt. N/A gibt es derzeit nicht.
 | V7 | Health und Metriken: `/livez`; `/readyz` 200 erst wenn Flows angelegt und Node registriert; `/metrics` auf dem Web-Port, Präfix `mxl_recorder_`, mindestens Zustand, Unterläufe des Schreib-Threads, Puffer-Füllstand, Edit-/Show-Mode, freier Speicher, Fehler pro Ursache | Lücke | Vorhanden und getestet: Routen `http.rs:64-70`, Tests `http.rs:167-207`, Metriken `build_info` und `mode` `http.rs:85-104` (Test `http.rs:185`, Präfix aller Zeilen geprüft). Lücke: `/readyz` wird in `main.rs:61` sofort auf bereit gesetzt, ohne Flows/Registry; Metriken zu Schreib-Thread, Puffer, Speicher, Fehlern fehlen |
 | V8 | Sauberes Beenden: SIGTERM innerhalb `SHUTDOWN_TIMEOUT_S`, Aufnahme sauber schliessen (Dateiköpfe), MXL-Writer freigeben, Node abmelden, `MXL_CLEANUP_ON_EXIT`, Exit 143, MediaMTX-Kindprozess beenden | Lücke | Vorhanden und getestet: SIGTERM-Handler `main.rs:93-101`, Drain mit Timeout `http.rs:125-146`, Exit 143 `lib.rs:17` (Tests `cli.rs:81-108`, `http.rs:209-216`). `/readyz` wird beim Beenden auf nicht bereit gesetzt `main.rs:86`. Neu in M1: `Engine::shutdown` schliesst den laufenden Take (Restdaten, Dateiköpfe final, `take.json` vollständig), stoppt Leser und Writer `engine/mod.rs:704`, Drop ruft es ebenfalls auf; Tests `engine/tests.rs:393` (Shutdown), `engine/tests.rs:410` (Drop), Absturzsicherheit durch regelmässige Kopfaktualisierung `engine/wav.rs:343`, `engine/tests.rs:142`. Lücke: `Engine` wird von `main.rs` nicht erzeugt, der SIGTERM-Pfad ruft `shutdown` also noch nicht auf (Milestone 3); `SHUTDOWN_TIMEOUT_S` deckt das Schliessen nicht ab (`stop_take` wartet bis zu 60 s); MXL-Writer, Node-Abmeldung, `MXL_CLEANUP_ON_EXIT`, MediaMTX existieren noch nicht |
 | V9 | IS-05 (BCP-007-03): Sender melden `mxl_domain_id`, `mxl_flow_id`, respektieren `master_enable`; Receiver nehmen gestageten PATCH an; Routing-Anzeige liest die Query API | Lücke | Nichts vorhanden |
+| V2 | MXL-Domains und Flows: `MXL_DOMAIN_SCAN_PATH`, eigene Ausgangs-Domain (anlegen, nie fremde beschreiben), `MXL_HISTORY_DURATION_NS`, float32 48 kHz, `maxCommitBatchSizeHint`, Prüfung CLOCK_TAI minus CLOCK_REALTIME = 37 s | Lücke | Nur Einstellungen geparst: `config.rs:166-172` (Defaults getestet `config.rs:325-327`). Kein MXL-Code, keine Domain, keine Uhrprüfung |
+| V3 | NMOS-Identität: `NMOS_SEED` leitet alle IDs deterministisch ab (UUIDv5), stabile Spurschlüssel, `NMOS_LABEL`, `NMOS_TAGS`, stabile Sender-Labels, Label-Änderung sofort an Registry | Lücke | Receiver-Teil: Ids aus `NMOS_SEED` (UUIDv5 in `mxl-nmos`, Node-Id aus dem Seed, Receiver-Id aus Node-Id und Schlüssel), stabile Schlüssel `in-<n>`, nie wiederverwendet (`inputs.rs:32`, `inputs.rs:373`, `state.rs:76`), Node-Id ohne Seed in `STATE_DIR/node-id` (`nmos.rs:92`), `NMOS_LABEL`, `NMOS_TAGS` (`nmos.rs:53`), Receiver-Label `<NMOS_LABEL> Eingang N` (`nmos.rs:110`). Tests: `nmos.rs:602` (gleiche Ids und Labels nach Neustart mit gleichem Seed, andere Ids bei anderem Seed), `inputs.rs:882`, `inputs.rs:902` (Schlüssel nie wiederverwendet, auch nach Neustart), `nmos.rs:467`. Neue Receiver und Löschungen gehen sofort an die Registry (Test `nmos_node.rs:568`). Lücke: Sender je Spur (stabile Sender-Labels) fehlen; Änderung von `NMOS_LABEL` im Betrieb nicht getestet (Label wirkt beim Start)
+| V4 | Registry ohne DNS-SD: `NMOS_REGISTRY_ADDRESS/_PORT`, `NMOS_QUERY_ADDRESS` (Default Registry-Adresse), `NMOS_QUERY_PORT` (Default Registrierungsport + 1), `NMOS_DNS_SD` Default false | erfüllt | Einstellungen `NMOS_REGISTRY_ADDRESS/_PORT`, `NMOS_QUERY_ADDRESS/_PORT`, `NMOS_DNS_SD` werden an `mxl_nmos::Settings` übergeben (`nmos.rs:53`); Query-Adresse Standard = Registry-Adresse, Query-Port Standard = Registry-Port + 1 (Logik in `mxl-nmos`), Test `nmos.rs:467` (Standard), `nmos.rs:498` (Überschreiben, Fehlerfälle, Exit 78 mit Schlüssel); `NMOS_DNS_SD` Standard false (`config.rs`, Test `config.rs:354`), `true` wird abgelehnt, solange der Build das Feature `dns-sd` nicht hat (Abweichung D3). Registrierung gegen Mini-Registry: POST `/resource` (Node zuerst), Heartbeat, Query-Bereitschaft, DELETE beim Beenden: `nmos_node.rs:568`
+| V5 | Nur IP-Adressen: angekündigt wird nur ein IP-Literal aus `NMOS_HOST_ADDRESS` (Default erste IPv4 ausser Loopback), nie Hostname, `0.0.0.0`, `127.0.0.1` | Lücke | `NMOS_HOST_ADDRESS` wird von `mxl-nmos` als IPv4-Literal geprüft (kein Name, nicht `0.0.0.0`, nicht Loopback), Fehler = Exit 78 mit Schlüssel: `nmos.rs:53`, Tests `nmos.rs:498`, `cli.rs:128`. Angekündigt wird nur diese Adresse (`href`, `api.endpoints`): Test `nmos_node.rs:328` (erster Test, Abschnitt "V5"). Lücke: der Standard "erste IPv4 ausser Loopback" liegt in `mxl-nmos` und wird hier nicht getestet (hängt von der Maschine ab); Adressen ausserhalb des Nodes (Vorhören, SDP) gibt es noch nicht
+| V6 | Ports: jeder Port per env einstellbar (`WEB_PORT`, `NMOS_PORT` mit NMOS-WebSocket auf `NMOS_PORT`+1, Ports fürs Vorhören), keine festen Ports; Bind-Fehler Exit 75 | Lücke | `WEB_PORT` und `NMOS_PORT` einstellbar; Portprüfung `config.rs:254-266`; Bind-Fehler des Web-Ports `main.rs:66-71` und des NMOS-Ports `main.rs:83` (`nmos.rs:402`) enden mit Exit 75 (Tests `cli.rs:90`, `cli.rs:138`). Lücke: der NMOS-WebSocket auf `NMOS_PORT`+1 fehlt (`mxl-nmos` hat keinen, Annahme A2); Vorhör-Ports (`MEDIAMTX_*_PORT`, `PREVIEW_PATH_PREFIX`) nur geparst, kein MediaMTX. Defaults 8210, 3362, 8974/8619/8219 (Entscheidung von Jan, 31.12.2026, gegen die Port-Übersicht des Stacks prüfen)
+| V7 | Health und Metriken: `/livez`; `/readyz` 200 erst wenn Flows angelegt und Node registriert; `/metrics` auf dem Web-Port, Präfix `mxl_recorder_`, mindestens Zustand, Unterläufe des Schreib-Threads, Puffer-Füllstand, Edit-/Show-Mode, freier Speicher, Fehler pro Ursache | Lücke | Vorhanden und getestet: Routen `http.rs:64-70`, Tests `http.rs:167-207`, Metriken `build_info` und `mode` `http.rs:85-104` (Test `http.rs:185`, Präfix aller Zeilen geprüft). `/readyz` ist mit Registry 503, bis `node.was_registered()` (`nmos.rs:417`, `nmos.rs:432`, Tests `cli.rs:151`, `nmos_node.rs:649`), ohne Registry sofort bereit; `/livez` hängt nicht davon ab (Test `cli.rs:151`). Lücke: "Flows angelegt" (Engine, Milestone 1) fehlt; Metriken zu Schreib-Thread, Puffer, Speicher, Fehlern und die NMOS-Registrierung (`is_registered`) als Metrik fehlen
+| V8 | Sauberes Beenden: SIGTERM innerhalb `SHUTDOWN_TIMEOUT_S`, Aufnahme sauber schliessen (Dateiköpfe), MXL-Writer freigeben, Node abmelden, `MXL_CLEANUP_ON_EXIT`, Exit 143, MediaMTX-Kindprozess beenden | Lücke | Vorhanden und getestet: SIGTERM-Handler `main.rs:145-153`, Drain mit Timeout `http.rs:125-146`, Exit 143 `lib.rs:17` (Tests `cli.rs:98-125`, `http.rs:209-216`). `/readyz` wird beim Beenden auf nicht bereit gesetzt `main.rs:123`. Neu: beim Signal gibt `InputNode::shutdown` die Flows frei und meldet alle Ressourcen ab, der Node zuletzt (`nmos.rs:423`, `main.rs:103-111`), parallel zum HTTP-Drain, also innerhalb `SHUTDOWN_TIMEOUT_S`; Tests `nmos_node.rs:568` (DELETE-Reihenfolge, Node zuletzt), `nmos_node.rs:501` (Flow beim Beenden freigegeben, Verbindung beim Neustart wieder da), `cli.rs:151` (Exit 143 mit nicht erreichbarer Registry). Lücke: Aufnahme sauber schliessen, MXL-Writer, `MXL_CLEANUP_ON_EXIT`, MediaMTX existieren noch nicht; das Ablaufen von `SHUTDOWN_TIMEOUT_S` bei einer hängenden Registry ist nicht getestet
+| V9 | IS-05 (BCP-007-03): Sender melden `mxl_domain_id`, `mxl_flow_id`, respektieren `master_enable`; Receiver nehmen gestageten PATCH an; Routing-Anzeige liest die Query API | Lücke | Receiver-Teil: gestagter PATCH, `activate_immediate`, `master_enable` `false` löst den Flow, Ablehnungen (500 mit Begründung, `active` unverändert), Domain muss sichtbar sein (400), `constraints` nennen die sichtbare Domain: `nmos_node.rs:393`, `nmos_node.rs:443`, `nmos_node.rs:485`; Aktivierungsregeln `inputs.rs:444`, Tests `inputs.rs:966` (64 Kanäle), `inputs.rs:1049` (Sperre), `inputs.rs:1098`. Routing-Anzeige liest die Query API nur für den Sender-Namen (`nmos.rs:179-208`, Test `nmos_node.rs:568`). Lücke: Sender (`mxl_domain_id`, `mxl_flow_id`, `master_enable`) gibt es noch nicht; die Engine hinter `FlowAttach` ist eine Attrappe (im Binary `NoEngine`: jede Verbindung wird abgelehnt)
 | V10 | Export/Import: `GET /api/v1/config/export` (JSON mit Einstellungen, Spuren, Gruppen, Clips, Takes, Marker, Formatversion), `POST /api/v1/config/import` nur im Edit-Mode ohne Geheimnisse, zusätzlich ZIP-Paket (Endpunkte TODO_) | Lücke | Nichts im Backend. Der Prototyp in `web/` simuliert Projekt-JSON und ZIP nur im Browser (kein Beleg für den Vertrag) |
 | V11 | Zustand und Medien getrennt: `STATE_DIR` (SQLite, Online-Backup-API) und `LIBRARY_DIR` auf eigenen Volumes; stabile IDs, relative Pfade; Uploads temporär, in Stücken | Lücke | Getrennte Verzeichnisse als Einstellungen und Volumes: `config.rs:153-154`, `docker/Dockerfile:22`, `deploy/k8s/deployment.yaml:45-46` (Beispiel). Keine Speicherung, kein SQLite, keine Uploads |
 | V12 | Echtzeit und Ressourcen: Nicht-Root uid/gid 1000, Root-Dateisystem nur lesbar; Echtzeit opt-in per `RECORDER_RT_PRIORITY` (SCHED_FIFO bis 49, `cap_sys_nice+p`, sonst SCHED_OTHER, Warnung, Metrik `mxl_recorder_realtime` = 0); CPU-Pinning; Guaranteed QoS; Speichercheck gegen cgroup; Audio-Thread schreibt nie selbst auf Platte | Lücke | Vorhanden: Nicht-Root im Image `docker/Dockerfile:20-25` und im Beispiel-Manifest `deploy/k8s/deployment.yaml:20,41` (kein automatischer Test, CI startet das Image nur mit `--version`, `ci.yaml:33`); `RECORDER_RT_PRIORITY` geparst, Grenzen getestet `config.rs:265-278`, `config.rs:372`. Neu in M1: SCHED_FIFO wird im Lese-Thread angewendet, sonst Warnung auf stderr und Zähler `threads_failed` `engine/reader.rs:257-296`; `RealtimeStatus::is_realtime` (Wert der späteren Metrik `mxl_recorder_realtime`) `engine/mod.rs:220`, Test `engine/tests.rs:425` (Ergebnis hängt von den Rechten der Testumgebung ab, beide Fälle werden geprüft); Lese-Thread ohne Allokation nachgewiesen mit zählendem Allocator `engine/reader.rs:433`, `engine/reader.rs:444` (Attrappe) und `tests/engine_mxl.rs:241` (mit echtem libmxl, lokal); keine Sperren und kein Logging im Schritt (Code-Durchsicht, `engine/reader.rs:146-190`); Schreiben nur im Writer-Thread `engine/writer.rs`. Lücke: Metrik `mxl_recorder_realtime` wird nicht exportiert (M3); `cap_sys_nice+p` nicht im Image, kein CPU-Pinning, kein Speichercheck gegen cgroup; das Anwenden von SCHED_FIFO selbst ist nur ohne Rechte geprüft (Fehlerpfad), nicht mit Rechten |
@@ -93,3 +106,55 @@ umgesetzt; ändert Jan die Vorgabe, ändert sich nur das genannte Modul.
 
 Nicht umgesetzt in Milestone 1: Ringaufnahme (12), Anzeige-Schwelle für "kein Signal" (nur
 der Zustand `signal` des letzten Blocks, Schwelle `TODO_`), Durchschleifen (3.4), Kanal-Delay (3.5).
+Zusammenfassung: 1 erfüllt (V4), 13 Lücke (teilweise berührt: V1, V3, V5, V6, V7, V8, V9, V12), 0 N/A.
+Zeilenangaben beziehen sich auf den Stand von Milestone 0 (V1, V2, V10-V14) bzw. des Branches
+`m2-nmos-inputs` (V3-V9; `main.rs` ist dort ebenfalls neu) und müssen bei Änderungen am Code
+nachgeführt werden. Die `config.rs`-Zeilen in V1, V2 und V12 stammen aus einem früheren Stand
+und sind in diesem Branch nicht nachgeprüft (mindestens `config.rs:228-239` für die Portprüfung
+ist jetzt `config.rs:254-266`).
+
+## Milestone 2, Stand (Receiver-Teil)
+
+Umgesetzt im Branch `m2-nmos-inputs` (Backend, ohne `web/`):
+
+- `crates/arec-core/src/inputs.rs`: Registry der Eingangs-Slots (Schlüssel `in-<n>`, nie
+  wiederverwendet, Zähler in `STATE_DIR/inputs.json`), Aktivierungsregeln aus SPECIFICATION
+  3.6 (Summe höchstens 64 Kanäle, Sperre über `ConnectionPolicy`, Format aus dem Flow, Namensübernahme nur
+  ohne Benutzername), Schnittstellen `FlowAttach` (Engine), `ConnectionPolicy`,
+  `SenderLabelResolver`, Ereignisse für die API (Milestone 3).
+- `crates/arec-core/src/nmos.rs`: Node mit einem Receiver je Slot (Caps 1-64 Kanäle, float32,
+  48 kHz), Anlegen/Entfernen zur Laufzeit, Abbildung der Einstellungen auf `mxl_nmos::Settings`,
+  Domain-Scan, Sender-Label über die Query API, Persistenz und `restore`, Bereitschaft, Beenden.
+- `crates/arec-core/src/state.rs`: atomare Zustandsdateien (`inputs.json`, `connections.json`).
+- `crates/arec/src/main.rs`: Verdrahtung (additiv). Die Engine wird mit Milestone 1 an die Stelle
+  von `NoEngine` und `AllowAll` gesetzt, die Steuerung liefert `ConnectionPolicy`.
+
+Annahmen (nicht in der Spezifikation entschieden, im Code so umgesetzt):
+
+- A1: Eine abgelehnte Aktivierung ist `Err(Rejected)` des Callbacks; `mxl-nmos` antwortet
+  HTTP 500 mit der Begründung in `debug`, `active` bleibt.
+- A2: Ein NMOS-WebSocket auf `NMOS_PORT`+1 wird nicht bereitgestellt (`mxl-nmos` v0.1.2
+  hat keinen; IS-04 Node- und IS-05-API brauchen ihn nicht).
+- A3: Der Sender-Name kommt von `GET <Query>/x-nmos/query/v1.3/senders/<sender_id>` innerhalb
+  der Aktivierung mit 0,7 s Zeitgrenze (die Aktivierung selbst hat in `mxl-nmos` 2 s); ohne
+  Treffer gilt das Flow-Label der Engine.
+- A4: Beim Start wiederhergestellte Verbindungen fragen die Sperre (`ConnectionPolicy`) nicht ab.
+- A5: Ein Flow, der erst nach einer Wartezeit erscheint und nicht passt (Kanalsumme, Format), wird
+  freigegeben; IS-05 zeigt die Aktivierung weiter als aktiv. Eine Anzeige dafür fehlt (`TODO_`).
+
+Abweichungen vom Auftragstext und von früheren Ständen:
+
+- D1: `FlowAttach` liefert `BoxFuture` statt `async fn` im Trait, damit `Arc<dyn FlowAttach>`
+  möglich ist. Sonst wie in der Aufgabenstellung (`attach(slot_key, domain_id, flow_id)`,
+  `detach(slot_key)`, `FlowInfo {channels, sample_rate, label}`).
+- D2: Mindestversion von Rust 1.80 auf 1.97 (verlangt `mxl-nmos`); `docs/development.md` angepasst.
+- D3: `NMOS_DNS_SD=true` wird mit Exit 78 abgelehnt, weil der Build `mxl-nmos` ohne Feature
+  `dns-sd` einbindet (sonst würde der Node still nie registriert).
+- D4: `STATE_DIR` muss beim Start beschreibbar sein (sonst Exit 78, Schlüssel `STATE_DIR`).
+  Die CLI-Tests setzen deshalb `STATE_DIR` und einen freien `NMOS_PORT`.
+- D5: Sender je Spur gehören noch zu Milestone 2 und fehlen; der Milestone bleibt "in Arbeit".
+- D6: Die Binärdatei initialisiert `tracing-subscriber` (Ausgabe nach stderr, Stufe INFO), damit
+  die Meldungen von `mxl-nmos` sichtbar sind.
+
+Nicht getestet: gegen nmos-cpp als Registry (nur Mini-Registry aus `axum`), AMWA nmos-testing,
+Verhalten mit echtem MXL und echter Engine, Leistung bei vielen Slots (`TODO_`: Obergrenze).

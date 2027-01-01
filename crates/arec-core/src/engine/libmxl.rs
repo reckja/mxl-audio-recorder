@@ -167,11 +167,13 @@ impl FlowSource for MxlSource {
                 return Err(ReadError::Failed);
             }
             let dst = &mut out[c * stride..c * stride + count];
-            for (d, s) in dst
-                .iter_mut()
-                .zip(a.chunks_exact(4).chain(b.chunks_exact(4)))
-            {
-                *d = f32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+            for (d, s) in dst.iter_mut().zip(
+                a.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .chain(b.as_chunks::<4>().0.iter()),
+            ) {
+                *d = f32::from_le_bytes(*s);
             }
         }
         Ok(())

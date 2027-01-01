@@ -1,6 +1,6 @@
 [package]
 name = "arec-core"
-description = "aRec core library: configuration, HTTP surface, (later) engine"
+description = "aRec core library: configuration, HTTP surface, inputs, NMOS, engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,9 +11,14 @@ rust-version.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
-libc.workspace = true
+serde.workspace = true
+futures.workspace = true
+tracing.workspace = true
 uuid.workspace = true
+libc.workspace = true
 mxl.workspace = true
+mxl-nmos.workspace = true
+reqwest.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

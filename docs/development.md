@@ -3,8 +3,8 @@
 ## Prerequisites
 
 - Rust, stable channel (`rust-toolchain.toml` selects `stable` with `rustfmt` and
-  `clippy`). Minimum supported version: 1.87 (required by the `mxl` crate).
-- `git` (the `mxl` crate is a git dependency at the platform revision) and `libclang`
+  `clippy`). Minimum supported version: 1.97 (required by `mxl-nmos`; the `mxl` crate needs 1.87).
+- `git` (the `mxl` and `mxl-nmos` crates are git dependencies) and `libclang`
   (`clang`, `libclang-dev`; the `mxl-sys` crate runs bindgen at build time). libmxl itself
   is **not** needed to build or to run the normal tests.
 - For the UI prototype: Node.js 22 (as used by CI) and npm.

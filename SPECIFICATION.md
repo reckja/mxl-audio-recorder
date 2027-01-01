@@ -148,8 +148,9 @@ Offene Fragen:
 Ziel: Konfigurationszeit sparen. Der Benutzer legt keine Kanalzahl und kein Format pro
 Eingang fest; er routet beliebiges auf einen freien Eingang, und der Recorder richtet die
 Spur danach ein. Der Audio-Mixer (AMX) der Plattform arbeitet bereits so (Eingänge
-unabhängig von der Kanalzahl). Wie der AMX das in NMOS meldet, ist nicht bekannt:
-`TODO_` (bei der AMX-Implementierung nachsehen und übernehmen).
+unabhängig von der Kanalzahl). Der AMX meldet das in NMOS als Receiver mit BCP-004-01-Caps:
+Audio, float32, 48 kHz, Kanalzahl 1 bis 64 (geprüft im Quelltext des Mixers, `src/nmos.rs`,
+Funktion `receiver`). aRec übernimmt diese Form (Milestone 2).
 
 **Eingangs-Slots**
 
@@ -162,14 +163,20 @@ unabhängig von der Kanalzahl). Wie der AMX das in NMOS meldet, ist nicht bekann
 - Jeder Slot hat einen **stabilen Schlüssel**, der **einmal beim Anlegen** erzeugt wird
   (wie bei den Ausgängen von aPlay). Die IDs werden aus `NMOS_SEED` abgeleitet
   (Plattform-Vertrag V3) und hängen NIE von der Position in der Oberfläche ab.
-- Anlegen und Entfernen eines Receivers zur Laufzeit in IS-04 (neue Version anmelden,
-  abmelden) und ob bestehende Verbindungen beim Entfernen sauber gelöst werden: `TODO_`.
-- Receiver-Label-Schema: `TODO_` (Vorschlag `<Recorder> Eingang N`). Die Plattform
+- Anlegen und Entfernen eines Receivers zur Laufzeit: `insert_receiver` und `erase` von
+  `mxl-nmos` melden die Änderung sofort an die Registry (Registrierung bzw. DELETE). Vor dem
+  Entfernen wird die Verbindung gelöst (Flow freigeben, IS-05 `staged` und `active` leeren).
+  Geprüft gegen eine Mini-Registry im Test (Milestone 2), nicht gegen nmos-cpp.
+- Receiver-Label-Schema: `TODO_` (Vorschlag `<NMOS_LABEL> Eingang N`, in Milestone 2 so
+  umgesetzt; N ist die Slot-Nummer, die nie wiederverwendet wird, nach dem Löschen entstehen
+  also Lücken). Die Plattform
   verbindet über Labels. Ein neues Schema ist deshalb eine **Breaking Change** und MUSS im
   CHANGELOG stehen.
-- Fähigkeiten der Receiver (IS-04): Audio, float32, 48 kHz, Kanalzahl 1 bis 64. Wie das
-  in den Receiver-Caps ausgedrückt wird: `TODO_` (mit der AMX-Implementierung und der
-  NMOS-Bibliothek prüfen).
+- Fähigkeiten der Receiver (IS-04): Audio, float32, 48 kHz, Kanalzahl 1 bis 64. Ausdruck in
+  den Receiver-Caps (wie beim AMX): `media_types` `audio/float32`, ein Constraint-Set mit
+  `urn:x-nmos:cap:format:channel_count` `{"minimum":1,"maximum":64}`,
+  `urn:x-nmos:cap:format:sample_rate` `{"enum":[{"numerator":48000,"denominator":1}]}` und
+  `urn:x-nmos:cap:format:sample_depth` `{"enum":[32]}`.
 
 **Beim Verbinden (IS-05-Aktivierung)**
 
@@ -200,12 +207,19 @@ unabhängig von der Kanalzahl). Wie der AMX das in NMOS meldet, ist nicht bekann
   verbundenen Spuren. Die Aufnahme wird dadurch **nie blockiert**.
 - Metrik und API-Zustand pro Spur (verbunden, Signal): Name `TODO_`.
 - Summe über 64 Kanäle: Die Verbindung wird abgelehnt, der Benutzer bekommt eine Meldung.
-  Wie die Ablehnung im IS-05 aussieht und der Wortlaut: `TODO_`.
+  Im IS-05 ist das eine Ablehnung des Aktivierungs-Callbacks: HTTP 500 mit der Begründung im
+  Feld `debug`, `active` bleibt unverändert (Annahme, so verhält sich `mxl-nmos`). Der
+  endgültige Wortlaut: `TODO_` (aktuell englisch, nennt Kanalzahl, bereits verbundene Kanäle
+  und die Grenze 64).
+- Ein Flow, den es noch nicht gibt, wird angenommen; der Slot wartet (Kanäle werden noch
+  nicht gezählt) und versucht es jede Sekunde erneut. Ein Flow, der dann nicht passt
+  (Kanalsumme, Format), wird freigegeben; die Anzeige dafür: `TODO_`.
 
 **Name**
 
 - Der Spurname wird aus dem Label des verbundenen Senders (oder, falls es fehlt, des
-  Flows) übernommen, **nur solange der Name nicht vom Benutzer vergeben wurde**. Danach ist
+  Flows) übernommen (Sender-Label über die Query API der Registry, Zeitgrenze unter 1 s;
+  ohne Query API, ohne Sender oder ohne Treffer gilt das Label des Flows), **nur solange der Name nicht vom Benutzer vergeben wurde**. Danach ist
   er frei änderbar (6.4) und wird von einer neuen Verbindung nicht mehr überschrieben.
 - Kanalnamen aus der Flow-Beschreibung, falls vorhanden: `TODO_` (Quelle und
   Abbildung prüfen).
@@ -222,7 +236,9 @@ unabhängig von der Kanalzahl). Wie der AMX das in NMOS meldet, ist nicht bekann
 
 - Die Verbindung eines Slots darf nur im **Edit-Modus** geändert werden und nur, wenn die
   Spur **nicht scharf** ist und **nicht aufnimmt**. Im Show-Modus ist sie gesperrt (10).
-  Wie eine Aktivierung abgelehnt oder verschoben wird, die dagegen verstößt: `TODO_`.
+  Eine Aktivierung, die dagegen verstößt, wird abgelehnt (HTTP 500 mit Begründung, Annahme
+  wie oben), nicht verschoben. Das Wiederherstellen gespeicherter Verbindungen beim Start
+  fragt die Sperre nicht ab.
 - Fällt die Quelle während der Aufnahme weg, läuft die Aufnahme weiter. Die Lücke (Stille)
   wird gezählt und gemeldet, wie bei Lücken im MXL-Flow. Es wird nicht geraten oder
   stillschweigend ersetzt (Prinzip wie in 3.5: deutlich melden).
@@ -472,7 +488,7 @@ Spezifikation darf Abhören und Hörweg sagen.
     direkt erreichen.
   - `NMOS_HOST_ADDRESS` ist beim **eingebauten** MediaMTX zugleich die ICE-Adresse.
 - **Ports des Recorders** (Entscheidung von Jan, 31.12.2026; Hinweis: gegen die echte Port-Übersicht des Stacks prüfen, sobald vorhanden): `WEB_PORT` **8210**, `NMOS_PORT` **3362**
-  (NMOS-WebSocket 3363), eingebauter MediaMTX RTSP/WHEP/ICE **8974/8619/8219**,
+  (NMOS-WebSocket 3363, Stand Milestone 2 nicht umgesetzt, siehe Abschnitt 11), eingebauter MediaMTX RTSP/WHEP/ICE **8974/8619/8219**,
   `PREVIEW_PATH_PREFIX` `stack/audio-recorder`. Zur Einordnung (nur Beleg): aPlay Web 8200
   und NMOS 3352, Mixer Web 8190 und NMOS 3342.
 - **Netzfreigaben**:
@@ -582,18 +598,18 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 
 | Einstellung | Standard |
 |---|---|
-| STATE_DIR | /config |
+| STATE_DIR | /config (MUSS beschreibbar sein, sonst Exit 78; enthält `inputs.json`, `connections.json`, `node-id`) |
 | LIBRARY_DIR | /data/library |
 | WEB_PORT | 8210 (Entscheidung von Jan, 31.12.2026; gegen die Port-Übersicht des Stacks prüfen) |
-| NMOS_PORT | 3362 (NMOS-WebSocket auf `NMOS_PORT`+1 = 3363; Entscheidung von Jan, 31.12.2026) |
+| NMOS_PORT | 3362 (Entscheidung von Jan, 31.12.2026). Ein NMOS-WebSocket auf `NMOS_PORT`+1 = 3363 war vorgesehen; `mxl-nmos` v0.1.2 bietet keinen, Stand Milestone 2 ist er nicht umgesetzt (`TODO_`: nötig?) |
 | MEDIAMTX_RTSP_PORT, MEDIAMTX_WHEP_PORT, MEDIAMTX_ICE_UDP_PORT | 8974, 8619, 8219 (nur eingebauter MediaMTX; Entscheidung von Jan, 31.12.2026) |
 | PREVIEW_PATH_PREFIX | stack/audio-recorder (Entscheidung von Jan, 31.12.2026) |
 | NMOS_SEED, NMOS_LABEL | nicht gesetzt |
 | NMOS_TAGS | {} (JSON-Objekt: String auf Array von Strings) |
-| NMOS_HOST_ADDRESS | nicht gesetzt |
+| NMOS_HOST_ADDRESS | nicht gesetzt (Standard: erste IPv4 ausser Loopback; nur IPv4-Literal, nicht `0.0.0.0`, nicht Loopback, sonst Exit 78) |
 | NMOS_REGISTRY_ADDRESS / _PORT | nicht gesetzt |
-| NMOS_QUERY_ADDRESS / _PORT | nicht gesetzt |
-| NMOS_DNS_SD | false |
+| NMOS_QUERY_ADDRESS / _PORT | nicht gesetzt (mit Registry: Adresse der Registry, Port der Registry + 1) |
+| NMOS_DNS_SD | false (`true` ist in diesem Build ein Fehler, Exit 78, solange `mxl-nmos` ohne Feature `dns-sd` gebaut ist) |
 | MXL_DOMAIN_SCAN_PATH | /Volumes/mxl |
 | MXL_OUTPUT_DOMAIN_DIR, MXL_OUTPUT_DOMAIN_ID | nicht gesetzt |
 | MXL_HISTORY_DURATION_NS | 200000000 |
@@ -619,7 +635,9 @@ Exit-Code 143.
 ## 12. HTTP-Schnittstelle
 
 - `/livez`: 200, solange der Prozess läuft.
-- `/readyz`: 503 bis bereit, danach 200.
+- `/readyz`: 503 bis bereit, danach 200. Bereit heisst mit konfigurierter Registry: die
+  Registry hat den Node angenommen (bleibt danach bereit, auch wenn die Registry ausfällt);
+  ohne Registry sofort. Flows und Engine kommen mit Milestone 1 hinzu (V7).
 - `/metrics`: Prometheus-Text, Präfix `mxl_recorder_`; mindestens
   `mxl_recorder_build_info` und `mxl_recorder_mode`.
 - REST-API und WebSocket: TODO_ (Milestone 3). Authentisierung über `API_TOKEN`
@@ -681,10 +699,10 @@ Technisch offen (`TODO_`):
 - Kanalreihenfolge von 5.1.4 und 7.1.4 (2.1); iXML-Feldnamen für Ambisonics
 - Eingänge ohne feste Spurbreite (3.6): Schwelle und Dauer für "kein Signal", Name von
   Metrik und API-Zustand der Verbindung pro Spur, technische Obergrenze der Slot-Zahl, Receiver
-  zur Laufzeit anlegen/entfernen in IS-04 (Verbindungen sauber lösen), Label-Schema der
-  Receiver, Receiver-Caps in IS-04, Meldung des AMX in NMOS (bei der AMX-Implementierung
-  nachsehen und übernehmen), Kanalnamen aus dem Flow, Ablehnung/Verschiebung einer
-  gesperrten Aktivierung, Ablehnung bei mehr als 64 Kanälen
+  zur Laufzeit gegen nmos-cpp prüfen (bisher nur Mini-Registry), Label-Schema der
+  Receiver (umgesetzt als Vorschlag), Kanalnamen aus dem Flow, endgültiger Wortlaut der
+  Ablehnungen (gesperrte Aktivierung, mehr als 64 Kanäle), Anzeige eines nachträglich
+  abgelehnten Flows, NMOS-WebSocket auf `NMOS_PORT`+1 (`mxl-nmos` hat keinen)
 - Downmix: Preset-JSON-Aufbau und Präfix der Pfade `/downmix` (8.1), Downmix von
   Ambisonics, 4.0 Quadro im Preset
 - Überschreiben: Verhalten bei mehreren betroffenen Clips (3.3)

@@ -45,25 +45,25 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 
 | Setting | Default | Validation | Effect today |
 |---|---|---|---|
-| `STATE_DIR` | `/config` | text | Parsed only. Will hold state (edit list and so on) |
+| `STATE_DIR` | `/config` | text, must be writable (else exit 78) | Holds `inputs.json` (input slots), `connections.json` (active IS-05 connections), `node-id` (NMOS node ID when no seed is set). Will hold more state later |
 | `LIBRARY_DIR` | `/data/library` | text | Parsed only. Will hold the recordings (takes) |
 | `WEB_PORT` | `8210` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available) | integer 1 to 65535 | Port of the HTTP server (binds `0.0.0.0`) |
-| `NMOS_PORT` | `3362` | integer 1 to 65535 | Parsed only. The NMOS WebSocket is planned on `NMOS_PORT` + 1 (3363) |
+| `NMOS_PORT` | `3362` | integer 1 to 65535 | Port of the NMOS Node and Connection API (binds `0.0.0.0`; bind failure exit 75). An NMOS WebSocket on `NMOS_PORT` + 1 (3363) is not provided: `mxl-nmos` has none (`TODO_`) |
 | `MEDIAMTX_RTSP_PORT` | `8974` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
 | `MEDIAMTX_WHEP_PORT` | `8619` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
 | `MEDIAMTX_ICE_UDP_PORT` | `8219` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
 | `PREVIEW_PATH_PREFIX` | `stack/audio-recorder` | text | Parsed only. Path prefix on MediaMTX; the only thing that separates programs on a shared MediaMTX |
-| `NMOS_SEED` | not set | text | Parsed only. Will derive all NMOS IDs deterministically |
-| `NMOS_LABEL` | not set | text | Parsed only |
-| `NMOS_TAGS` | `{}` | JSON object, string to array of strings | Parsed only |
-| `NMOS_HOST_ADDRESS` | not set | text (no IP check yet) | Parsed only. Planned: only an IP literal is announced |
-| `NMOS_REGISTRY_ADDRESS` | not set | text | Parsed only |
-| `NMOS_REGISTRY_PORT` | not set | integer 1 to 65535 | Parsed only |
-| `NMOS_QUERY_ADDRESS` | not set | text | Parsed only. Planned default: the registry address |
-| `NMOS_QUERY_PORT` | not set | integer 1 to 65535 | Parsed only. Planned default: registration port + 1 |
-| `NMOS_DNS_SD` | `false` | `true`, `false`, `1`, `0` (any case) | Parsed only |
-| `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | text | Parsed only |
-| `MXL_OUTPUT_DOMAIN_DIR` | not set | text | Parsed only |
+| `NMOS_SEED` | not set | text | Derives all NMOS IDs deterministically (UUIDv5). Without it the node ID is kept in `STATE_DIR/node-id` |
+| `NMOS_LABEL` | not set (`aRec`, `TODO_` final name) | text | Node label and prefix of the device and receiver labels (`<NMOS_LABEL> Eingang N`). Takes effect at start |
+| `NMOS_TAGS` | `{}` | JSON object, string to array of strings | Tags on the node and the device |
+| `NMOS_HOST_ADDRESS` | not set (first non-loopback IPv4 of the host) | IPv4 literal, not `0.0.0.0`, not loopback (else exit 78) | The only address announced in IS-04 (`href`, `api.endpoints`) |
+| `NMOS_REGISTRY_ADDRESS` | not set | IPv4 literal or DNS name; needs `NMOS_REGISTRY_PORT` | Static registry. Unset: no registration, `/readyz` ready at once |
+| `NMOS_REGISTRY_PORT` | not set | integer 1 to 65535; needs `NMOS_REGISTRY_ADDRESS` | Registration API port |
+| `NMOS_QUERY_ADDRESS` | not set (the registry address) | IPv4 literal or DNS name | Query API for the readiness check and for sender labels |
+| `NMOS_QUERY_PORT` | not set (registry port + 1) | integer 1 to 65535 | Query API port |
+| `NMOS_DNS_SD` | `false` | `true`, `false`, `1`, `0` (any case) | `true` is refused with exit 78: this build has no DNS-SD support (`mxl-nmos` feature `dns-sd` off) |
+| `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | text | Directories below it with a `domain_def.json` are the MXL domains the NMOS node offers (`constraints`, activation) |
+| `MXL_OUTPUT_DOMAIN_DIR` | not set | text | Also listed as a visible domain if it has a `domain_def.json` |
 | `MXL_OUTPUT_DOMAIN_ID` | not set | text | Parsed only |
 | `MXL_HISTORY_DURATION_NS` | `200000000` | non-negative integer | Parsed only |
 | `MXL_CLEANUP_ON_EXIT` | `false` | boolean as above | Parsed only |
@@ -102,6 +102,9 @@ the shared MediaMTX of the stack, only its own path prefix.
 
 For comparison (reference only): aPlay web 8200, NMOS 3352, MediaMTX 8964 / 8609 / 8209;
 mixer web 8190, NMOS 3342.
+
+Requests to the NMOS registry and Query API follow `HTTP_PROXY` (also `ALL_PROXY`); list the
+registry in `NO_PROXY` where a proxy is set.
 
 **Network openings:**
 
