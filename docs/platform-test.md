@@ -115,7 +115,10 @@ listen for dropouts. Then check the counters of the take in `take.json` and in
 
 ## Known limits of v0.1
 
-- **No authentication.** `API_TOKEN` is read but not checked.
+- **Authentication is optional.** Without `API_TOKEN` the API is open (the start logs a
+  warning). For the test set a token (16 to 128 characters, see
+  [api.md](api.md#authentication)) and send it as `Authorization: Bearer`; `/livez`, `/readyz`
+  and `/metrics` stay open, and there is no TLS, so the token is readable on the network.
 - **No editing, no export, no WebRTC monitoring** (no "Mithören"), no playback through
   NMOS senders, no groups, clips or markers. Recordings are the mono WAV files in the
   library; copy them off the volume.

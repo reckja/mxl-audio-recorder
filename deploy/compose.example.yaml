@@ -24,7 +24,8 @@ services:
       NMOS_REGISTRY_PORT: "TODO_REGISTRATION_API_PORT"
       # "off" or 1 to 49; needs cap_add SYS_NICE below. Check mxl_recorder_realtime.
       RECORDER_RT_PRIORITY: "off"
-      # API_TOKEN is not checked yet (the API is open); never put a real token here.
+      # API_TOKEN (16 to 128 characters of A-Z a-z 0-9 - . _ ~) protects /api/v1; unset means
+      # open. Never put a real token here; use a secret or an env file outside the repository.
     volumes:
       - arec-config:/config
       - arec-library:/data/library
