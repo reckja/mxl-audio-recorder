@@ -1,4 +1,7 @@
-# Example only. Image name is the real one; ports and volumes are placeholders (TODO_).
+# Example only. Image name is the real one; addresses are placeholders from 192.0.2.0/24.
+# Settings: docs/configuration.md. First test on the platform: docs/platform-test.md.
+# Image tag: git-<sha7> or nightly-dev for tests (see .github/workflows/container.yaml);
+# 0.1.0 exists only after a release tag.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -29,8 +32,33 @@ spec:
           env:
             - name: WEB_PORT
               value: "8210"
+            - name: NMOS_PORT
+              value: "3362"
+            # WEB_ROOT=/app/web is already set in the image (UI on the web port).
+            - name: STATE_DIR
+              value: /config
+            - name: LIBRARY_DIR
+              value: /data/library
+            # MXL domain: directories below this path that hold a domain_def.json.
+            - name: MXL_DOMAIN_SCAN_PATH
+              value: /Volumes/mxl
+            # Directory with libmxl.so.1. Unset: the dynamic linker searches
+            # (LD_LIBRARY_PATH). TODO_ the image does not contain libmxl; supply it
+            # (volume or derived image) and set this to its directory.
+            - name: MXL_LIB_PATH
+              value: TODO_LIBMXL_DIRECTORY
+            # NMOS: the address announced to the registry must be reachable from it.
+            - name: NMOS_HOST_ADDRESS
+              value: "192.0.2.20"
             - name: NMOS_REGISTRY_ADDRESS
               value: "192.0.2.10"
+            - name: NMOS_REGISTRY_PORT
+              value: TODO_REGISTRATION_API_PORT
+            # Real-time priority of the reader threads, 1 to 49, or "off" (default).
+            # Needs the capability SYS_NICE (see securityContext below). Check the metric
+            # mxl_recorder_realtime: 1 means it took effect.
+            - name: RECORDER_RT_PRIORITY
+              value: "off"
             # API_TOKEN: reference a Secret, never inline.
           livenessProbe:
             httpGet: { path: /livez, port: web }
@@ -41,13 +69,25 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+              # Only for RECORDER_RT_PRIORITY (SCHED_FIFO), otherwise keep it out.
+              # TODO_ confirm that a non-root process gets the capability effective
+              # in the container (no ambient capabilities are set here).
+              # add: ["SYS_NICE"]
           volumeMounts:
             - { name: config, mountPath: /config }
             - { name: library, mountPath: /data/library }
-            # TODO_ MXL domain mount (shared memory/hostPath), depends on MXL deployment.
+            - { name: mxl-domain, mountPath: /Volumes/mxl }
       terminationGracePeriodSeconds: 15
       volumes:
+        # State must survive restarts (inputs, connections): use a PersistentVolumeClaim
+        # outside of tests. emptyDir is for a first try only.
         - name: config
           emptyDir: {}
+        # The recordings. emptyDir is lost with the pod; use a volume with enough space.
         - name: library
           emptyDir: {}
+        # TODO_ the MXL domain of the platform (shared memory or hostPath, depends on the
+        # MXL deployment). Whether the recorder needs write access: TODO_.
+        - name: mxl-domain
+          hostPath:
+            path: TODO_MXL_DOMAIN_HOST_DIRECTORY

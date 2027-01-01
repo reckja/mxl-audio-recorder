@@ -71,6 +71,7 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 | `SHUTDOWN_TIMEOUT_S` | `10` | integer, at least 1 | Time allowed for draining connections after SIGTERM |
 | `RECORDER_RT_PRIORITY` | `off` | `off` or integer 1 to 49 | SCHED_FIFO priority of the reader threads; without the right (`cap_sys_nice+p`) a warning and SCHED_OTHER. Shown as `mxl_recorder_realtime` |
 | `API_TOKEN` | not set | text | Read, **not yet checked**: the API is open (`TODO_` method). **Never logged** (printed as `<redacted>`) |
+| `WEB_ROOT` | not set (proposal, specification 12.6); `/app/web` in the container image | text, a directory | Directory of the built web UI (`web/dist`). Served on `WEB_PORT`, see "Web UI" below. Not set or empty: no UI. A missing directory or one without `index.html` is not an error: a warning at start, no UI, `/readyz` unaffected |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` | text (not validated yet) | Parsed only. Planned: CSP `frame-ancestors` |
 
 ### WebRTC settings
@@ -147,6 +148,21 @@ All on the web port.
 | `/readyz` | 503 until ready, then 200. Ready means: the registry has accepted the node (if one is configured), `STATE_DIR` and `LIBRARY_DIR` are writable, libmxl is loaded. The 503 text names the reason |
 | `/metrics` | Prometheus text, prefix `mxl_recorder_` |
 | `/api/v1/...` | REST API and WebSocket (draft), see [api.md](api.md) |
+| `/api`, any other unknown path below `/api` | 404 with the JSON error object, never the UI |
+| `/`, other files and paths | The web UI if `WEB_ROOT` is set (see below); else 404 |
+
+### Web UI
+
+With `WEB_ROOT` set, the UI comes from the same port as the API (no CORS). Order: probes,
+metrics and API first, then the UI.
+
+- `GET /` gives `index.html` (`Cache-Control: no-cache`). Other `GET` and `HEAD` paths give
+  the file of that name below `WEB_ROOT` (`Cache-Control: public, max-age=3600`, content
+  type by extension). Other methods: 405.
+- A path that has no file: with a file extension 404, without one `index.html` (status 200).
+- Path traversal is refused (404): `..`, hidden segments (starting with `.`), `\`, NUL,
+  bad percent-encoding, and symbolic links that lead out of `WEB_ROOT`.
+- `WEB_ROOT` is checked once at start.
 
 Metrics (the names beyond the first two are a proposal, specification 12.1): `mxl_recorder_build_info`
 (label `version`), `mxl_recorder_mode` (label `mode`, 1 marks the active mode; switch it with
@@ -158,7 +174,9 @@ Metrics for the ring recording, CPU and RAM are `TODO_`.
 
 ## Container defaults
 
-The image runs as uid and gid 1000, creates `/config` and `/data/library`, exposes 8210
-(placeholder) and starts `arec` as entry point. The example manifests in `deploy/` use
+The image runs as uid and gid 1000, creates `/config` and `/data/library`, contains the
+built web UI in `/app/web` (`WEB_ROOT=/app/web`), exposes 8210 (placeholder) and starts
+`arec` as entry point. It does not contain libmxl (`MXL_LIB_PATH`).
+First test on the platform: [platform-test.md](platform-test.md). The example manifests in `deploy/` use
 placeholders (see the `TODO_` markers there), a registry address in `192.0.2.0/24` and
 take `API_TOKEN` from a secret, never inline.

@@ -113,7 +113,7 @@ From [AGENTS.md](../AGENTS.md):
    code. Update `CHANGELOG.md` under `## [Unreleased]`.
 3. Run the three cargo commands above (and `npm run build` if you touched `web/`).
 4. Open a small pull request. CI runs three jobs: `test` (fmt, clippy, tests), `image`
-   (builds the container and runs `--version`) and `web` (`npm ci`, `npm run build`).
+   (builds the container, which includes the web UI, and smoke-tests `--version`, `GET /` with the page title, `/api/v1/version` and the JSON 404 below `/api`) and `web` (`npm ci`, `npm run build`).
 5. After the merge, the container workflow runs on `main` (next section).
 
 Dependabot checks cargo, GitHub Actions and the Docker base image weekly.

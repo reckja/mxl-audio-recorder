@@ -20,6 +20,7 @@ exists today. See [roadmap.md](roadmap.md).
 | [user-guide.md](user-guide.md) | Operating the web UI: recording, takes, editing, export, monitoring, learn mode, shortcuts, language, theme |
 | [configuration.md](configuration.md) | Configuration reference (environment, JSON file, defaults), exit codes, HTTP endpoints |
 | [api.md](api.md) | REST API and WebSocket (draft, milestone 3): endpoints, objects, events, error codes |
+| [platform-test.md](platform-test.md) | First test of the container on the platform: pull, start, UI, input, connect over NMOS, record, check files, known limits, what to report |
 | [development.md](development.md) | Building, testing, repository rules, branch and pull request flow, container workflow |
 | [roadmap.md](roadmap.md) | Milestones, platform contract status, open points and `TODO_` list |
 

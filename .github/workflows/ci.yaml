@@ -30,7 +30,23 @@ jobs:
           push: false
           tags: mxl-audio-recorder:ci
       - name: Smoke test
-        run: docker run --rm mxl-audio-recorder:ci --version
+        run: |
+          set -euo pipefail
+          docker run --rm mxl-audio-recorder:ci --version
+          # MXL_LIB_PATH=off: no libmxl in CI; the service still starts and serves UI and API.
+          cid="$(docker run -d -p 8210:8210 -e MXL_LIB_PATH=off mxl-audio-recorder:ci)"
+          trap 'docker logs "$cid" || true; docker rm -f "$cid" >/dev/null' EXIT
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8210/livez >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8210/livez
+          # UI on the web port: HTML with a title.
+          curl -fsS http://127.0.0.1:8210/ | grep -q '<title>'
+          # API answers on the same port.
+          curl -fsS http://127.0.0.1:8210/api/v1/version | grep -q '"version"'
+          # Unknown API paths are JSON 404, not the UI.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8210/api/nothing)" = 404
   web:
     runs-on: ubuntu-latest
     defaults:
