@@ -1,0 +1,78 @@
+# REST API and WebSocket (draft, milestone 3)
+
+Source: sections 12.2 and 12.3 of the [specification](../SPECIFICATION.md) (German,
+normative). This page is a short summary. **Everything here is a draft**: names and shapes are
+a proposal until Jan confirms them. **There is no authentication yet** (`API_TOKEN` is read
+but not checked, `TODO_`); do not expose the web port to untrusted networks.
+
+- Base path `/api/v1`, JSON (UTF-8), field names in camelCase as in the UI prototype in `web/`.
+- The UI's *track* is an **input slot**: `id` is the slot key `in-<n>` (never reused).
+- Errors: `{"error":{"code":"...","message":"..."}}`. Codes: 400 `invalid_request`, 404
+  `not_found`, 409 `show_mode`, `armed`, `recording`, `already_recording`, `not_recording`,
+  `nothing_armed`, `take_exists`, `take_running`, 503 `engine_unavailable`, `shutting_down`,
+  500 `internal`. Read `code`, not `message`.
+
+## Endpoints
+
+| Request | Effect |
+|---|---|
+| `GET /api/v1/version` | `{name, version, apiVersion}` |
+| `GET /api/v1/health` | readiness in detail (same conditions as `/readyz`) |
+| `GET /api/v1/state` | the whole state: mode, engine, recording, inputs, status |
+| `GET /api/v1/inputs`, `GET /api/v1/inputs/{id}` | inputs |
+| `POST /api/v1/inputs` | create an input (201); its NMOS receiver is registered |
+| `PATCH /api/v1/inputs/{id}` | `{name?, armed?}`; a text name sets `nameUser`, `null` releases it |
+| `DELETE /api/v1/inputs/{id}` | remove input and receiver (204); 409 in show mode, while armed or recording |
+| `POST /api/v1/inputs/arm` | `{armed: true\|false}`, "arm all"; answers `{changed, unconnected}`; 409 while recording |
+| `GET /api/v1/mode`, `PUT /api/v1/mode` | `edit` or `show` (not persistent, starts as `edit`) |
+| `GET /api/v1/transport` | `{recording}` |
+| `POST /api/v1/transport/record` | `{name?, id?}` starts a take (201); 409 `nothing_armed` unless an armed input is connected |
+| `POST /api/v1/transport/stop` | stops the take, answers `{take}` |
+| `GET /api/v1/takes`, `GET /api/v1/takes/{id}` | takes from `LIBRARY_DIR/<id>/take.json` |
+| `DELETE /api/v1/takes/{id}` | delete a take for good (204) |
+| `GET /api/v1/ws` | WebSocket |
+
+An input:
+
+```json
+{"id":"in-1","number":1,"nmosId":"<uuid>","label":"aRec Eingang 1","name":"Stage Mics",
+ "nameUser":false,"format":"stereo","channels":2,"armed":false,"armedUnconnected":false,
+ "connection":{"state":"connected","domainId":"<uuid>","flowId":"<uuid>","senderId":"<uuid>"},
+ "level":{"peakDb":-12.3,"rmsDb":-20.1},
+ "live":{"gapEvents":0,"gapFrames":0,"overrunFrames":0,"readErrors":0,"writeErrors":0,
+         "recordedFrames":0,"bufferFill":0.0,"lastError":null}}
+```
+
+`connection.state` is `disconnected`, `pending` (the flow does not exist yet), `connected` or
+`no_signal` (the flow is open, the last block could not be read). Proposed colours for the UI:
+grey, orange, green, orange; red when `armedUnconnected` or `live.lastError` is set. `format`
+is one of `mono`, `stereo`, `3.0`, `4.0`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` (the ids of
+the prototype); it is `null` without a connection.
+
+## WebSocket
+
+The server sends JSON objects with a `type`; clients send nothing that is acted on.
+
+| `type` | Content |
+|---|---|
+| `state` | **first message**: the same as `GET /api/v1/state` |
+| `input` | `{event, id, input}`; `event` is `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed` or `state` (`connected` and `no_signal` switch); `input` is the whole object, `null` for `removed` |
+| `recording` | `{recording, take}`: start (`take` null) and stop (`recording` null, `take` set) |
+| `mode` | `{mode}` |
+| `meters` | about 20 Hz: `{inputs:{"in-1":{peakDb:[..],rmsDb:[..]}}}`, dBFS per channel, floor -120 |
+| `status` | about 1 Hz: `{status, inputs:{"in-1":{live}}}` with gap counters, write buffer fill, free bytes |
+
+A client that cannot keep up is closed (code 1013) and takes the state again when it
+reconnects; the shutdown closes sockets with code 1001.
+
+## Try it
+
+```sh
+curl -s -X POST http://192.0.2.10:8210/api/v1/inputs
+curl -s -X PATCH http://192.0.2.10:8210/api/v1/inputs/in-1 -d '{"name":"Stage","armed":true}'
+curl -s -X POST http://192.0.2.10:8210/api/v1/transport/record -d '{"name":"Soundcheck"}'
+curl -s -X POST http://192.0.2.10:8210/api/v1/transport/stop
+```
+
+(`192.0.2.10` is a documentation address.) Connecting an input to an MXL flow is done over
+NMOS (IS-05) on `NMOS_PORT`, not over this API.

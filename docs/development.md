@@ -53,14 +53,22 @@ secret redaction), HTTP routes and metrics, shutdown behaviour and exit codes
 (`crates/arec/tests/cli.rs`), and the recording engine (ring, WAV/BWF files, gap counting,
 file splitting, takes, no allocation in the reader) against a fake sine flow.
 
-Tests with real libmxl (`crates/arec-core/tests/engine_mxl.rs`) run only when
+Tests with real libmxl (`crates/arec-core/tests/engine_mxl.rs`, and the black-box test of the
+whole binary `crates/arec/tests/e2e_mxl.rs`: input over the API, IS-05 connection, take, SIGTERM
+during a take, restart) run only when
 `MXL_LIB_PATH` names the directory containing `libmxl.so.1`; otherwise they print a note and
 pass without doing anything. CI does not have libmxl, so CI does not run them. Locally:
 
 ```sh
 MXL_LIB_PATH=/path/to/mxl/lib LD_LIBRARY_PATH=/path/to/mxl/lib \
   cargo test -p arec-core --test engine_mxl -- --test-threads=2
+MXL_LIB_PATH=/path/to/mxl/lib LD_LIBRARY_PATH=/path/to/mxl/lib \
+  cargo test -p arec --test e2e_mxl -- --test-threads=2
 ```
+
+The CLI tests run the binary with `MXL_LIB_PATH=off` (no libmxl needed, `/readyz` does not wait
+for it). The API tests (`crates/arec-core/src/api_tests.rs`) serve on port 0 with the engine on
+fake flows.
 
 Web: CI runs `npm ci` and `npm run build` in `web/` (type check plus build). There is no
 unit test runner for the UI.

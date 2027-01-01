@@ -26,6 +26,7 @@ pub const KEYS: &[&str] = &[
     "NMOS_QUERY_ADDRESS",
     "NMOS_QUERY_PORT",
     "NMOS_DNS_SD",
+    "MXL_LIB_PATH",
     "MXL_DOMAIN_SCAN_PATH",
     "MXL_OUTPUT_DOMAIN_DIR",
     "MXL_OUTPUT_DOMAIN_ID",
@@ -97,6 +98,18 @@ impl fmt::Display for Secret {
     }
 }
 
+/// Where libmxl comes from (`MXL_LIB_PATH`, SPECIFICATION.md 11).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum MxlLib {
+    /// Not set: `libmxl.so.1` through the dynamic linker (`LD_LIBRARY_PATH`).
+    #[default]
+    Linker,
+    /// A directory that contains `libmxl.so.1`.
+    Dir(PathBuf),
+    /// `off`: do not load libmxl (development and tests); the engine is unavailable.
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub state_dir: PathBuf,
@@ -116,6 +129,7 @@ pub struct Settings {
     pub nmos_query_address: Option<String>,
     pub nmos_query_port: Option<u16>,
     pub nmos_dns_sd: bool,
+    pub mxl_lib: MxlLib,
     pub mxl_domain_scan_path: PathBuf,
     pub mxl_output_domain_dir: Option<PathBuf>,
     pub mxl_output_domain_id: Option<String>,
@@ -189,6 +203,11 @@ impl Settings {
             nmos_query_address: text(&get, "NMOS_QUERY_ADDRESS")?,
             nmos_query_port: port(&get, "NMOS_QUERY_PORT")?,
             nmos_dns_sd: boolean(&get, "NMOS_DNS_SD")?.unwrap_or(false),
+            mxl_lib: match text(&get, "MXL_LIB_PATH")? {
+                None => MxlLib::Linker,
+                Some(v) if v == "off" => MxlLib::Off,
+                Some(v) => MxlLib::Dir(PathBuf::from(v)),
+            },
             mxl_domain_scan_path: path(&get, "MXL_DOMAIN_SCAN_PATH")?
                 .unwrap_or_else(|| "/Volumes/mxl".into()),
             mxl_output_domain_dir: path(&get, "MXL_OUTPUT_DOMAIN_DIR")?,
@@ -340,6 +359,17 @@ mod tests {
     }
 
     #[test]
+    fn mxl_lib_path_is_a_directory_or_off() {
+        let dir = Settings::from_sources(env(&[("MXL_LIB_PATH", "/opt/mxl/lib")]), None).unwrap();
+        assert_eq!(dir.mxl_lib, MxlLib::Dir(PathBuf::from("/opt/mxl/lib")));
+        let off = Settings::from_sources(env(&[("MXL_LIB_PATH", "off")]), None).unwrap();
+        assert_eq!(off.mxl_lib, MxlLib::Off);
+        let f = file(&[("MXL_LIB_PATH", "/x")]);
+        let from_file = Settings::from_sources(env(&[]), Some(&f)).unwrap();
+        assert_eq!(from_file.mxl_lib, MxlLib::Dir(PathBuf::from("/x")));
+    }
+
+    #[test]
     fn defaults() {
         let s = Settings::from_sources(env(&[]), None).unwrap();
         assert_eq!(s.state_dir, PathBuf::from("/config"));
@@ -354,6 +384,7 @@ mod tests {
         assert!(!s.nmos_dns_sd);
         assert_eq!(s.mxl_domain_scan_path, PathBuf::from("/Volumes/mxl"));
         assert_eq!(s.mxl_history_duration_ns, 200_000_000);
+        assert_eq!(s.mxl_lib, MxlLib::Linker);
         assert!(!s.mxl_cleanup_on_exit);
         assert_eq!(s.shutdown_timeout_s, 10);
         assert_eq!(s.recorder_rt_priority, None);

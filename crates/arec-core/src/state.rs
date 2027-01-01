@@ -67,6 +67,9 @@ pub struct SavedSlot {
     /// The name was given by the user: a new connection does not overwrite it.
     #[serde(default)]
     pub name_user_set: bool,
+    /// Armed for recording (SPECIFICATION.md 12.5); older files have no such field.
+    #[serde(default)]
+    pub armed: bool,
 }
 
 /// The content of `inputs.json`.
@@ -157,6 +160,7 @@ mod tests {
                 number: 3,
                 name: Some("Kick".into()),
                 name_user_set: true,
+                armed: true,
             }],
         };
         save_inputs(&path, &saved).unwrap();
@@ -170,6 +174,8 @@ mod tests {
         let l = load_inputs(&path).unwrap();
         assert_eq!(l.next_number, 8);
         assert!(!l.slots[0].name_user_set && l.slots[0].name.is_none());
+        // Files from before milestone 3 have no `armed`: not armed.
+        assert!(!l.slots[0].armed);
     }
 
     #[test]

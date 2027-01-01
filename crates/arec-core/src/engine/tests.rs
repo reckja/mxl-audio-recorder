@@ -436,3 +436,56 @@ fn rt_priority_is_reported_in_the_status() {
         assert!(rt.last_error.is_some());
     }
 }
+
+#[test]
+fn armed_and_recording_can_be_queried_cheaply() {
+    let r = rig();
+    r.attach("a", 1);
+    assert!(!r.engine.slot_armed("a"));
+    assert!(!r.engine.slot_armed("unknown"));
+    assert!(!r.engine.is_recording());
+    r.engine.set_armed("a", true).unwrap();
+    assert!(r.engine.slot_armed("a"));
+    r.engine.start_take(TakeId::new("t").unwrap(), "t").unwrap();
+    assert!(r.engine.is_recording());
+    r.engine.stop_take().unwrap();
+    assert!(!r.engine.is_recording());
+}
+
+#[test]
+fn forgetting_a_slot_removes_it_from_the_status_unless_it_records() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    r.engine.start_take(TakeId::new("t").unwrap(), "t").unwrap();
+    assert_eq!(r.engine.forget_slot("a"), Err(Error::Busy("a".into())));
+    r.engine.stop_take().unwrap();
+    r.engine.forget_slot("a").unwrap();
+    assert!(r.engine.status().slots.is_empty());
+    assert!(!r.engine.slot_armed("a"));
+    // Unknown slots are fine.
+    r.engine.forget_slot("a").unwrap();
+}
+
+#[test]
+fn an_unavailable_factory_gives_a_clear_reason() {
+    let f = super::libmxl::UnavailableFactory::new("cannot load libmxl.so.1: not found");
+    let e = match f.open(Uuid::new_v4(), Uuid::new_v4()) {
+        Ok(_) => panic!("must not open"),
+        Err(e) => e,
+    };
+    assert_eq!(e.to_string(), "cannot load libmxl.so.1: not found");
+    // An engine on it still arms and names slots, but cannot connect or record.
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(
+        EngineConfig::new(dir.path().join("lib")),
+        Arc::new(f),
+        Arc::new(MonotonicClock::new(EPOCH)),
+    );
+    engine.set_armed("a", true).unwrap();
+    assert!(engine.attach("a", Uuid::new_v4(), Uuid::new_v4()).is_err());
+    assert_eq!(
+        engine.start_take(TakeId::new("t").unwrap(), "t"),
+        Err(Error::NothingArmed)
+    );
+}

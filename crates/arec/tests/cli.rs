@@ -25,6 +25,9 @@ fn bin() -> Command {
     c.env_clear().stdout(Stdio::null()).stderr(Stdio::piped());
     c.env("STATE_DIR", state_dir());
     c.env("NMOS_PORT", free_port().to_string());
+    // The tests run without libmxl (CI has none): the engine is switched off, which is
+    // not a readiness condition (SPECIFICATION 12.1).
+    c.env("MXL_LIB_PATH", "off");
     c
 }
 
@@ -47,6 +50,50 @@ fn http_get(port: u16, path: &str) -> Option<String> {
     let mut out = String::new();
     s.read_to_string(&mut out).ok()?;
     Some(out)
+}
+
+/// One request with an optional JSON body; returns status code and body text.
+fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Option<(u16, String)> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let body = body.unwrap_or("");
+    write!(
+        s,
+        "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    let code = out.split_whitespace().nth(1)?.parse().ok()?;
+    let text = out.split_once("\r\n\r\n").map(|(_, b)| b.to_string())?;
+    Some((code, text))
+}
+
+fn json(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
+    let (code, text) = http(port, method, path, body).expect("request failed");
+    (code, serde_json::from_str(&text).unwrap_or_default())
+}
+
+fn sigterm(child: &Child) {
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+}
+
+fn wait_exit(child: &mut Child) -> Option<i32> {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            return s.code();
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            panic!("did not stop after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn wait_ready(port: u16, child: &mut Child) {
@@ -179,4 +226,86 @@ fn readyz_waits_for_the_registry_but_livez_does_not() {
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(143));
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+}
+
+#[test]
+fn a_restart_restores_inputs_names_and_armed_state() {
+    let state = state_dir();
+    let library = state_dir();
+    let start = |port: u16| {
+        bin()
+            .env("STATE_DIR", &state)
+            .env("LIBRARY_DIR", &library)
+            .env("WEB_PORT", port.to_string())
+            .spawn()
+            .unwrap()
+    };
+    let port = free_port();
+    let mut first = start(port);
+    wait_ready(port, &mut first);
+    assert_eq!(json(port, "POST", "/api/v1/inputs", None).0, 201);
+    assert_eq!(json(port, "POST", "/api/v1/inputs", None).0, 201);
+    let (st, v) = json(
+        port,
+        "PATCH",
+        "/api/v1/inputs/in-1",
+        Some(r#"{"name":"Publikum","armed":true}"#),
+    );
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(json(port, "DELETE", "/api/v1/inputs/in-2", None).0, 204);
+    // Armed and not connected: the recorder says so and records nothing.
+    let (_, v) = json(port, "GET", "/api/v1/state", None);
+    assert_eq!(v["status"]["armedUnconnected"], 1);
+    sigterm(&first);
+    assert_eq!(wait_exit(&mut first), Some(143));
+
+    let port = free_port();
+    let mut second = start(port);
+    wait_ready(port, &mut second);
+    let (_, v) = json(port, "GET", "/api/v1/inputs", None);
+    let inputs = v["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 1, "{v}");
+    assert_eq!(inputs[0]["id"], "in-1");
+    assert_eq!(inputs[0]["name"], "Publikum");
+    assert_eq!(inputs[0]["nameUser"], true);
+    assert_eq!(inputs[0]["armed"], true);
+    // The key counter went on.
+    let (_, v) = json(port, "POST", "/api/v1/inputs", None);
+    assert_eq!(v["id"], "in-3");
+    sigterm(&second);
+    assert_eq!(wait_exit(&mut second), Some(143));
+}
+
+#[test]
+fn without_libmxl_the_service_runs_and_says_why() {
+    let port = free_port();
+    let mut child = bin()
+        .env("WEB_PORT", port.to_string())
+        .env("MXL_LIB_PATH", "/nonexistent/mxl/lib")
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while http_get(port, "/livez").is_none() {
+        assert!(Instant::now() < end, "web port did not come up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(http_get(port, "/livez")
+        .unwrap()
+        .starts_with("HTTP/1.1 200"));
+    let ready = http_get(port, "/readyz").unwrap();
+    assert!(ready.starts_with("HTTP/1.1 503"), "{ready}");
+    assert!(ready.contains("libmxl"), "{ready}");
+    let (_, v) = json(port, "GET", "/api/v1/state", None);
+    assert_eq!(v["engine"]["available"], false);
+    assert!(v["engine"]["error"].as_str().unwrap().contains("libmxl"));
+    // Inputs can still be managed, but nothing can be recorded.
+    assert_eq!(json(port, "POST", "/api/v1/inputs", None).0, 201);
+    let (st, v) = json(port, "POST", "/api/v1/transport/record", Some("{}"));
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(v["error"]["code"], "engine_unavailable");
+    let m = http_get(port, "/metrics").unwrap();
+    assert!(m.contains("mxl_recorder_engine_available 0"), "{m}");
+    sigterm(&child);
+    assert_eq!(wait_exit(&mut child), Some(143));
 }

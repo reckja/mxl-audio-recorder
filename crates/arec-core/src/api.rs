@@ -1,0 +1,291 @@
+//! REST API under `/api/v1` and the WebSocket `/api/v1/ws` (SPECIFICATION.md 12.2, 12.3).
+//!
+//! The handlers are thin: the commands are in [`crate::control::Recorder`]. Errors are
+//! JSON `{"error":{"code","message"}}`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
+use serde_json::{json, Value};
+use tokio::sync::broadcast;
+
+use crate::control::{ApiError, RecordRequest, Recorder};
+use crate::http::Mode;
+use crate::VERSION;
+
+/// Close code "try again later" for a client that is too slow.
+const CLOSE_TOO_SLOW: u16 = 1013;
+/// Close code "going away" for the shutdown.
+const CLOSE_GOING_AWAY: u16 = 1001;
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({"error": {"code": self.code, "message": self.message}})),
+        )
+            .into_response()
+    }
+}
+
+type Rec = State<Arc<Recorder>>;
+type ApiResult<T> = Result<T, ApiError>;
+
+/// The API routes, mounted on `/api/v1`. Merge with [`crate::http::router`].
+pub fn router(recorder: Arc<Recorder>) -> Router {
+    let api = Router::new()
+        .route("/version", get(version))
+        .route("/health", get(health))
+        .route("/state", get(state))
+        .route("/inputs", get(list_inputs).post(create_input))
+        .route("/inputs/arm", post(arm_all))
+        .route(
+            "/inputs/{id}",
+            get(get_input).patch(patch_input).delete(delete_input),
+        )
+        .route("/mode", get(get_mode).put(put_mode))
+        .route("/transport", get(get_transport))
+        .route("/transport/record", post(record))
+        .route("/transport/stop", post(stop))
+        .route("/takes", get(list_takes))
+        .route("/takes/{id}", get(get_take).delete(delete_take))
+        .route("/ws", get(ws))
+        .fallback(|| async { ApiError::not_found("there is no such endpoint") })
+        .with_state(recorder);
+    Router::new().nest("/api/v1", api)
+}
+
+/// The body of a request: empty means "all defaults", anything else must be valid JSON of
+/// the expected shape (unknown fields are refused).
+fn body<T: DeserializeOwned + Default>(bytes: &Bytes) -> ApiResult<T> {
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(bytes).map_err(|e| ApiError::invalid(format!("invalid body: {e}")))
+}
+
+/// Present (also as `null`) or absent: `Some(None)` is `null`.
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+async fn version() -> Json<Value> {
+    Json(json!({"name": "aRec", "version": VERSION, "apiVersion": 1}))
+}
+
+async fn health(State(r): Rec) -> Json<crate::control::HealthJson> {
+    Json(r.health())
+}
+
+async fn state(State(r): Rec) -> Json<crate::control::StateJson> {
+    Json(r.state_json())
+}
+
+async fn list_inputs(State(r): Rec) -> Json<Value> {
+    Json(json!({"inputs": r.inputs_json()}))
+}
+
+async fn create_input(State(r): Rec) -> ApiResult<(StatusCode, Json<crate::control::InputJson>)> {
+    Ok((StatusCode::CREATED, Json(r.create_input().await?)))
+}
+
+async fn get_input(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let input = r
+        .input(&id)
+        .ok_or_else(|| ApiError::not_found(format!("there is no input {id}")))?;
+    Ok(Json(serde_json::to_value(input).unwrap_or(Value::Null)))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchInput {
+    #[serde(default, deserialize_with = "present")]
+    name: Option<Option<String>>,
+    armed: Option<bool>,
+}
+
+async fn patch_input(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<crate::control::InputJson>> {
+    let p: PatchInput = body(&bytes)?;
+    Ok(Json(r.patch_input(&id, p.name, p.armed).await?))
+}
+
+async fn delete_input(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    r.remove_input(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArmBody {
+    armed: bool,
+}
+
+async fn arm_all(State(r): Rec, bytes: Bytes) -> ApiResult<Json<crate::control::ArmAllResult>> {
+    let b: ArmBody = serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::invalid(format!(
+            "invalid body (expected {{\"armed\": true|false}}): {e}"
+        ))
+    })?;
+    Ok(Json(r.arm_all(b.armed).await?))
+}
+
+async fn get_mode(State(r): Rec) -> Json<Value> {
+    Json(json!({"mode": r.mode().as_str()}))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModeBody {
+    mode: String,
+}
+
+async fn put_mode(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let b: ModeBody = serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::invalid(format!(
+            "invalid body (expected {{\"mode\": \"edit\"|\"show\"}}): {e}"
+        ))
+    })?;
+    let mode = match b.mode.as_str() {
+        "edit" => Mode::Edit,
+        "show" => Mode::Show,
+        other => {
+            return Err(ApiError::invalid(format!(
+                "unknown mode '{other}' (edit or show)"
+            )))
+        }
+    };
+    r.set_mode(mode)?;
+    Ok(Json(json!({"mode": mode.as_str()})))
+}
+
+async fn get_transport(State(r): Rec) -> Json<Value> {
+    Json(json!({"recording": r.recording()}))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordBody {
+    name: Option<String>,
+    id: Option<String>,
+}
+
+async fn record(State(r): Rec, bytes: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
+    let b: RecordBody = body(&bytes)?;
+    let rec = r
+        .start_recording(RecordRequest {
+            name: b.name,
+            id: b.id,
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(json!({"recording": rec}))))
+}
+
+async fn stop(State(r): Rec) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({"take": r.stop_recording().await?})))
+}
+
+async fn list_takes(State(r): Rec) -> Json<Value> {
+    Json(json!({"takes": r.takes().await}))
+}
+
+async fn get_take(
+    State(r): Rec,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::takes::TakeJson>> {
+    Ok(Json(r.take(&id).await?))
+}
+
+async fn delete_take(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    r.delete_take(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- WebSocket ------------------------------------------------------------------------
+
+async fn ws(State(r): Rec, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| client(r, socket))
+}
+
+/// Send one message; a client that does not take it within `timeout` is gone.
+async fn send(socket: &mut WebSocket, msg: Message, timeout: Duration) -> Result<(), ()> {
+    match tokio::time::timeout(timeout, socket.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(()),
+    }
+}
+
+async fn close(socket: &mut WebSocket, code: u16, reason: &'static str, timeout: Duration) {
+    let frame = CloseFrame {
+        code,
+        reason: reason.into(),
+    };
+    let _ = send(socket, Message::Close(Some(frame)), timeout).await;
+}
+
+/// One client: the whole state first, then every message of the broadcast buffer. The
+/// sampler and the engine never wait for this task; a client that falls behind the buffer
+/// is closed and takes the state again when it reconnects.
+async fn client(r: Arc<Recorder>, mut socket: WebSocket) {
+    let _count = r.ws_guard();
+    let timeout = r.ws_send_timeout();
+    // Subscribe first: a change between reading the state and subscribing would be lost.
+    let mut rx = r.subscribe();
+    let mut closing = r.closing();
+    if *closing.borrow() {
+        close(&mut socket, CLOSE_GOING_AWAY, "shutting down", timeout).await;
+        return;
+    }
+    let first = json!({"type": "state", "state": r.state_json()}).to_string();
+    if send(&mut socket, Message::Text(first.into()), timeout)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            msg = rx.recv() => match msg {
+                Ok(text) => {
+                    if send(&mut socket, Message::Text((*text).into()), timeout).await.is_err() {
+                        return;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    close(&mut socket, CLOSE_TOO_SLOW, "too slow", timeout).await;
+                    return;
+                }
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            _ = closing.changed() => {
+                close(&mut socket, CLOSE_GOING_AWAY, "shutting down", timeout).await;
+                return;
+            }
+            incoming = socket.recv() => match incoming {
+                // Clients send nothing we act on; pings are answered by axum.
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;

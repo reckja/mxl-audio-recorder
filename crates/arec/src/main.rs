@@ -1,13 +1,12 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use arec_core::config::Settings;
-use arec_core::http::{serve, AppState, Outcome};
-use arec_core::inputs::AllowAll;
-use arec_core::nmos::{self, Deps, InputNode, NoEngine};
-use arec_core::{exit, AppError, VERSION};
+use arec_core::control::{self, Recorder};
+use arec_core::http::{self, serve_router, AppState, Outcome};
+use arec_core::nmos;
+use arec_core::{api, exit, AppError, VERSION};
 
 const USAGE: &str = "Usage: arec [--config <file.json>] [--version] [--help]\n\
 Settings are read from environment variables, then the optional JSON file, then defaults.\n";
@@ -61,7 +60,7 @@ fn run() -> Result<i32, AppError> {
             addr: "runtime".into(),
             source: e,
         })?;
-    rt.block_on(async move {
+    let result = rt.block_on(async {
         let addr = format!("0.0.0.0:{}", settings.web_port);
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
@@ -70,24 +69,22 @@ fn run() -> Result<i32, AppError> {
                 source,
             })?;
 
-        // The engine (milestone 1) replaces `NoEngine` and `AllowAll` when it is wired in.
-        let nmos_node = InputNode::build(
-            &settings,
-            Deps {
-                attach: Arc::new(NoEngine),
-                policy: Arc::new(AllowAll),
-                labels: None,
-            },
-        )?;
+        // The engine runs without libmxl too (it then says why nothing connects).
+        let state = AppState::new();
+        let (engine, mxl) = control::engine_from_settings(&settings);
+        let recorder = Recorder::build(&settings, engine, mxl, state.clone())?;
+        let nmos_node = recorder.node().clone();
         let nmos_addr: SocketAddr = ([0, 0, 0, 0], settings.nmos_port).into();
         let nmos_server = nmos_node.bind(nmos_addr).await?;
+        // Saved connections come back through IS-05 restore; armed was given to the
+        // engine when the recorder was built.
         nmos_node.restore().await;
         let nmos_task = tokio::spawn(nmos_server.run());
         nmos_node.node().start_registration();
         let retry_task = nmos::spawn_pending_retry(nmos_node.inputs().clone());
-
-        let state = AppState::new();
-        let readiness = nmos::spawn_readiness(nmos_node.clone(), state.clone());
+        recorder.start_background();
+        let readiness = recorder.spawn_readiness();
+        let app = http::router(state.clone()).merge(api::router(recorder.clone()));
         eprintln!(
             "arec {VERSION}: listening on {addr}, NMOS node {} on {nmos_addr}",
             nmos_node.node().node_id()
@@ -98,14 +95,23 @@ fn run() -> Result<i32, AppError> {
         tokio::spawn(async move {
             let _ = signal_tx.send(Some(wait_for_signal().await));
         });
-        // The NMOS deregistration runs next to the HTTP drain, so both together stay
-        // within SHUTDOWN_TIMEOUT_S.
+        // The running take is closed first (files complete), then the NMOS node
+        // withdraws its resources. Both run next to the HTTP drain, so together they
+        // stay within SHUTDOWN_TIMEOUT_S.
         let nmos_shutdown = {
             let mut rx = signal_rx.clone();
             let node = nmos_node.clone();
+            let recorder = recorder.clone();
             tokio::spawn(async move {
                 let _ = rx.wait_for(|s| s.is_some()).await;
-                node.shutdown(timeout).await;
+                let started = std::time::Instant::now();
+                recorder.shutdown(timeout).await;
+                node.shutdown(
+                    timeout
+                        .saturating_sub(started.elapsed())
+                        .max(Duration::from_secs(1)),
+                )
+                .await;
                 let _ = nmos_task.await;
             })
         };
@@ -121,8 +127,10 @@ fn run() -> Result<i32, AppError> {
             readiness.abort();
             retry_task.abort();
             state_not_ready(&state);
+            // WebSocket clients are closed and changes refused from now on.
+            recorder.begin_shutdown();
         };
-        match serve(listener, state.clone(), shutdown, timeout).await {
+        match serve_router(listener, app, shutdown, timeout).await {
             Ok(Outcome::Graceful) => {}
             Ok(Outcome::TimedOut) => {
                 eprintln!("arec: shutdown timeout reached, dropping connections")
@@ -131,7 +139,11 @@ fn run() -> Result<i32, AppError> {
         }
         let _ = tokio::time::timeout(timeout, nmos_shutdown).await;
         Ok(code)
-    })
+    });
+    // A reader or writer thread that still runs on the blocking pool must not hold the
+    // process up past the timeout.
+    rt.shutdown_timeout(Duration::from_secs(1));
+    result
 }
 
 fn state_not_ready(state: &AppState) {
