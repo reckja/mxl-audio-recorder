@@ -1,21 +1,41 @@
 # Third-party notices
 
-aRec itself is MIT licensed. At milestone 0 the following direct dependencies are
-used (all permissive). Transitive dependencies are listed in `Cargo.lock`.
+aRec itself is MIT licensed. The following direct dependencies are used (all permissive).
+Transitive dependencies are listed in `Cargo.lock`.
 
-| Crate | License |
-|---|---|
-| axum | MIT |
-| tokio | MIT |
-| serde_json | MIT OR Apache-2.0 |
-| tower (tests only) | MIT |
+| Crate | License | Since |
+|---|---|---|
+| axum | MIT | M0 |
+| tokio | MIT | M0 |
+| serde_json | MIT OR Apache-2.0 | M0 |
+| tower (tests only) | MIT | M0 |
+| mxl-nmos (tag v0.1.2, https://github.com/LeeO86/mxl-nmos) | MIT OR Apache-2.0 | M2 |
+| serde, futures, uuid, reqwest | MIT OR Apache-2.0 | M2 |
+| tracing, tracing-subscriber | MIT | M2 |
+| tempfile (tests only) | MIT OR Apache-2.0 | M2 |
+
+Transitive licences seen with `cargo metadata` at M2 (no GPL, no AGPL): MIT, Apache-2.0,
+Unicode-3.0, ISC, BSD-3-Clause, Zlib, CDLA-Permissive-2.0, and a few dual or triple licences.
+One crate offers `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; aRec uses it under MIT.
+`aws-lc-sys` (through the TLS stack of `reqwest` and `mxl-nmos`) carries an ISC/OpenSSL-style
+licence mix (`ISC AND (Apache-2.0 OR ISC) AND ...`); it is permissive. `TODO_` run `cargo deny`
+with an allow list before the first release.
+
+## Code taken from the MXL Audio Mixer (MIT)
+
+Parts of `crates/arec-core/src/nmos.rs` and `crates/arec-core/src/state.rs` follow
+`LeeO86/mxl-audio-mixer` (MIT): the receiver caps (1 to 64 channels), the domain scan
+(`src/mxlio/domain.rs`), the activation callback and connection persistence
+(`src/nmos.rs`, `src/main.rs`), and the atomic state file helpers (`src/state.rs`). The
+files name the origin in their header. `mxl-nmos` itself was extracted from the NMOS node of
+`LeeO86/strom` (MIT OR Apache-2.0) and keeps both licence files.
 
 TODO_ generate the full transitive license list automatically (for example with
 `cargo about` or `cargo deny`) before the first release.
 
-Planned but not yet included: code from the MXL Audio Mixer (MIT), if taken over for
+Planned but not yet included: further code from the MXL Audio Mixer (MIT), if taken over for
 WebRTC listening (to be listed here when it happens), MXL (revision pinned in the Dockerfile label
-`io.dmf.mxl.revision`), NMOS implementation, WebRTC stack. Their licenses will be
+`io.dmf.mxl.revision`), WebRTC stack. Their licenses will be
 listed here when they are added. GPL-licensed code must not be added.
 
 ## Web UI prototype (`web/`)

@@ -5,7 +5,8 @@ aRec (repository `mxl-audio-recorder`) is a multitrack recorder and player for
 for a short overview.
 
 **Honest status:** the backend is a scaffold (configuration, `/livez`, `/readyz`,
-`/metrics`, graceful shutdown, container build). There is no audio, MXL or NMOS code yet.
+`/metrics`, graceful shutdown, container build) plus the receiver half of the NMOS node
+(input slots, IS-04/IS-05, registration). There is no audio or MXL code yet, and no sender.
 The web UI in `web/` is a prototype that simulates everything in the browser with made-up
 data. Most pages below therefore describe the **specified** behaviour and mark clearly what
 exists today. See [roadmap.md](roadmap.md).

@@ -5,6 +5,32 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (milestone 2, receiver half)
+- NMOS node on `mxl-nmos` v0.1.2 (IS-04 v1.3, IS-05 v1.2, BCP-007-03 MXL transport) on
+  `NMOS_PORT`, with registration at a static registry, persistence of the active connections
+  (`STATE_DIR/connections.json`) and re-applying them at start.
+- Input slots (SPECIFICATION 3.6): each slot is one NMOS receiver (audio, float32, 48 kHz,
+  1 to 64 channels), created and removed at run time, key `in-<n>` never reused
+  (`STATE_DIR/inputs.json`), IDs from `NMOS_SEED`. Connection rules: sum of connected channels
+  at most 64, no change while armed/recording or in show mode (refused as HTTP 500 with the
+  reason), track name from the sender label (Query API) or the flow unless set by the user.
+  The engine attaches through the `FlowAttach` trait (milestone 1); until then the binary
+  refuses every connection.
+- `/readyz` is 503 until the registry has accepted the node (when `NMOS_REGISTRY_ADDRESS` is
+  set), at shutdown the node withdraws all resources (Node last) within `SHUTDOWN_TIMEOUT_S`.
+- Tests: unit tests with a fake engine, HTTP tests of the node and a mock registry, CLI tests
+  for exit codes 78 and 75 and readiness.
+
+### Changed
+- **Breaking (pre-release):** `NMOS_HOST_ADDRESS` must be an IPv4 literal that is neither
+  `0.0.0.0` nor loopback, `NMOS_DNS_SD=true` is refused (exit 78, no DNS-SD in this build),
+  `STATE_DIR` must be writable (exit 78). Receiver label scheme `<NMOS_LABEL> Eingang N`
+  (proposal): the platform routes by label, so a later change is breaking.
+- Minimum Rust version 1.80 to 1.97 (required by `mxl-nmos`).
+- The binary logs with `tracing` to stderr.
+- SPECIFICATION.md 3.6, 11, 12, 15: closed open points for caps (same form as the AMX), runtime
+  add/remove, rejection of activations; the NMOS WebSocket on `NMOS_PORT`+1 is not provided.
+
 ### Documentation
 - Concept "NMOS inputs without a fixed track width" (request by Jan, 31 Dec 2026; item 29):
   one input slot per track (created with *Create track*, no fixed slot count), each an NMOS receiver without a fixed channel count, registered at creation and removed with the track; format,

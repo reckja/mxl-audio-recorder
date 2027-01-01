@@ -363,6 +363,16 @@ async fn receivers_are_listed_with_caps_and_follow_create_and_remove() {
         json!({"enum": [{"numerator": 48000, "denominator": 1}]})
     );
 
+    // V5: only the configured IPv4 literal is announced.
+    let me = f.get("/x-nmos/node/v1.3/self").await;
+    assert!(me["href"]
+        .as_str()
+        .unwrap()
+        .starts_with("http://192.0.2.10:"));
+    for e in me["api"]["endpoints"].as_array().unwrap() {
+        assert_eq!(e["host"], "192.0.2.10");
+    }
+
     f.node.remove_slot(&a.key).unwrap();
     let list = f.get("/x-nmos/node/v1.3/receivers").await;
     assert_eq!(list.as_array().unwrap().len(), 1);

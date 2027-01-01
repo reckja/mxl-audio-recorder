@@ -19,7 +19,8 @@ Early work in progress.
 - The user interface is a **prototype** in [`web/`](web/). It simulates operation in the
   browser with made-up data (no audio, no backend).
 - The backend is just being built up (milestone 0: configuration, `/livez`, `/readyz`,
-  `/metrics`, graceful shutdown, container build). There is no audio or MXL code yet.
+  `/metrics`, graceful shutdown, container build; milestone 2, receiver half: NMOS input
+  slots with IS-04/IS-05 and registration). There is no audio or MXL media code yet.
 - [SPECIFICATION.md](SPECIFICATION.md) is normative (German). The plan and its milestones
   are in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
