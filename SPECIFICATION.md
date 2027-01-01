@@ -1556,8 +1556,26 @@ direkt aus der Datei.
   lässt sich nur kanalweise mithören"), 409 `monitor_limit` ("Zu viele Hörsitzungen"), 404 `not_found`. Die Schalter
   "Quelle: Aufnahme", Testauswahl (WHEP), Anzeige-Verzögerung (8.1.1) und Pegel je Kanal bleiben im Live-Modus
   ausgegraut ("folgt in einer späteren Version"); das Hören aufgenommener Dateien gibt es im Backend nicht.
+- **Export** (9, 9.3, 9.4): Der Knopf "Export…" öffnet im Live-Modus einen Dialog, der **Jobs** des Backends
+  anlegt und verfolgt. Die Auswahl (Umfang: ganze Session, gewählte Spuren, Gruppe; Zeitbereich: gesamt, Marker bis
+  Marker, freier Bereich, Abschnitte zwischen Markern; Bit-Tiefe 16/24/32 Float, Dither TPDF oder aus, eine Datei je Spur
+  oder je Kanal, Marker als cue, schlechte Clips, Mute/Solo anwenden, bei laufender Aufnahme der laufende Take) wird
+  als `POST /exports` gesendet. Spuren kommen aus den Eingängen, Gruppen und Marker aus `GET /project` (nur Lesen,
+  beim Öffnen des Dialogs). Der **freie Bereich** wird in Sekunden ab dem Anfang des Projekts (frühester Clip, sonst 0)
+  eingegeben und als absolute Frames gesendet (Annahme, 12.7 nennt absolute Positionen). "Markierter Bereich"
+  bleibt ausgegraut, bis die Bearbeitung angebunden ist. Die Jobliste zeigt Zustand (`queued`, `running`,
+  `done`, `failed`, `cancelled`), Fortschritt (`progress.fraction`), "gedrosselt" (`throttled`), die Dateien und
+  übersprungene Spuren (`skipped`); der Stand kommt aus `GET /exports` beim Start und danach aus den WebSocket-Meldungen
+  `export` (`state`, `progress`, `state: "deleted"` entfernt den Job). Knöpfe: Abbrechen (wartend oder laufend),
+  Herunterladen (ZIP über `/exports/{id}/download`, nur bei `done`), Löschen. Ohne Token ist das Herunterladen ein
+  gewöhnlicher Link (gestreamt); mit Token holt die Oberfläche die Datei mit `Authorization` und speichert sie aus dem
+  Arbeitsspeicher (ein Link kann keinen Header senden; bei sehr grossen Exporten `TODO_`). Anlegen ist nur im Edit-Mode
+  möglich (das Backend antwortet sonst 409 `show_mode`); Fortschritt, Abbrechen, Herunterladen und Löschen gehen
+  auch im Show-Mode. Fehler erscheinen anhand des `code` (`nothing_to_export`, `export_queue_full`, `export_finished`,
+  `export_not_done`, `show_mode`, `invalid_request`); ein fehlgeschlagener Job zeigt `error.code`
+  (`source_missing`, `io_error`, `interrupted`) verständlich.
 - **Noch nicht am Backend** (in Live **ausgegraut mit dem Hinweis "folgt in einer späteren Version"**; die Oberfläche
-  tut nie so, als ob): Schnitt, Clips, Marker, Gruppen, Export, Wiedergabe, Mute, Solo, CSV, Projekt-Datei, Take-Dialog. Die
+  tut nie so, als ob): Schnitt, Clips, Marker, Gruppen, Wiedergabe, Mute, Solo, CSV, Projekt-Datei, Take-Dialog. Die
   simulierten Anzeigen (CPU, RAM, MXL-Flow verbunden) entfallen.
 
 ## 14. Sicherheit und Betrieb

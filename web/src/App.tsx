@@ -19,6 +19,7 @@ import { setLang, t } from './i18n';
 import { isLive, makeLiveDispatch, startLive } from './backend/live';
 import { LiveStatusBar, TokenDialog } from './LiveBar';
 import { LiveRingDialog } from './LiveRing';
+import { LiveExportDialog } from './LiveExport';
 
 /** Anzeige-Verzögerung wirkt: Modus An, oder Automatisch und mindestens ein Kopfhörer (Mithören) aktiv */
 export const delayActive = (s: { settings: { delayMode: string }; listen: Record<string, unknown> }) => s.settings.delayMode === 'on' || (s.settings.delayMode === 'auto' && Object.keys(s.listen).length > 0);
@@ -155,7 +156,7 @@ export default function App() {
         </footer>}
         {state.takeDialog && <TakeDialog key={state.takeDialog.takeId} />}
         {state.confirm && <ConfirmDialog />}
-        {d === 'export' && state.mode === 'edit' && <ExportDialog />}
+        {d === 'export' && (live ? <LiveExportDialog /> : state.mode === 'edit' && <ExportDialog />)}
         {d === 'license' && <LicenseDialog />}
         {d === 'shortcuts' && <ShortcutDialog />}
         {d === 'project' && <ProjectDialog />}

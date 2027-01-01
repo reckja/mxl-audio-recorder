@@ -1,7 +1,7 @@
 import { useSyncExternalStore, type Dispatch } from 'react';
 import type { Action } from '../store';
 import { FORMAT_CH, type State } from '../types';
-import { api, ApiError, probeBackend, type BeInput, type BeLive, type BeRecording, type BeRing, type BeRingStatus, type BeState, type BeStatus, type BeTake, type BeThruLive } from './api';
+import { api, ApiError, probeBackend, type BeExport, type BeInput, type BeLive, type BeRecording, type BeRing, type BeRingStatus, type BeState, type BeStatus, type BeTake, type BeThruLive } from './api';
 import { closeMonitor, setMonitor, type MonSel } from './monitor';
 import { errMsg, SOON_TOAST } from './messages';
 import { openWs, type WsStatus } from './ws';
@@ -11,9 +11,9 @@ import { openWs, type WsStatus } from './ws';
 
 export interface LiveSnap {
   conn: WsStatus; version: string | null; engine: BeState['engine'] | null; status: BeStatus | null;
-  takes: BeTake[]; takesLoaded: boolean; gapEvents: number; gapFrames: number; lives: Record<string, BeLive | null>; ring: BeRing | null;
+  takes: BeTake[]; takesLoaded: boolean; gapEvents: number; gapFrames: number; lives: Record<string, BeLive | null>; ring: BeRing | null; exports: BeExport[];
 }
-let snap: LiveSnap = { conn: 'connecting', version: null, engine: null, status: null, takes: [], takesLoaded: false, gapEvents: 0, gapFrames: 0, lives: {}, ring: null };
+let snap: LiveSnap = { conn: 'connecting', version: null, engine: null, status: null, takes: [], takesLoaded: false, gapEvents: 0, gapFrames: 0, lives: {}, ring: null, exports: [] };
 const subs = new Set<() => void>();
 const set = (p: Partial<LiveSnap>) => { snap = { ...snap, ...p }; subs.forEach((f) => f()); };
 export const useLive = (): LiveSnap => useSyncExternalStore((l) => { subs.add(l); return () => { subs.delete(l); }; }, () => snap);
@@ -75,6 +75,13 @@ function upsert(i: BeInput) {
   if (k >= 0) inputs = inputs.map((x) => (x.id === i.id ? i : x)); else inputs = [...inputs, i].sort(byNumber);
 }
 
+async function refreshExports() {
+  try { set({ exports: (await api.exports()).exports }); } catch (e) { if (!(e instanceof ApiError && (e.code === 'network' || e.status === 404))) fail(e); }
+}
+function upsertExport(j: BeExport) {
+  if (j.state === 'deleted') { set({ exports: snap.exports.filter((x) => x.id !== j.id) }); return; }
+  set({ exports: snap.exports.some((x) => x.id === j.id) ? snap.exports.map((x) => (x.id === j.id ? j : x)) : [...snap.exports, j] });
+}
 async function refreshTakes() {
   try { const r = await api.takes(); set({ takes: r.takes, takesLoaded: true }); } catch (e) { if (!(e instanceof ApiError && e.code === 'network')) fail(e); }
 }
@@ -82,7 +89,8 @@ function addTake(t: BeTake) { set({ takes: [...snap.takes.filter((x) => x.id !==
 
 function onMessage(m: { type: string; [k: string]: unknown }) {
   switch (m.type) {
-    case 'state': applyState(m.state as BeState); void refreshTakes(); break;
+    case 'state': applyState(m.state as BeState); void refreshTakes(); void refreshExports(); break;
+    case 'export': if (m.job) upsertExport(m.job as BeExport); break;
     case 'input': {
       const i = m.input as BeInput | null; const ev = m.event as string;
       if (ev === 'removed' || !i) { inputs = inputs.filter((x) => x.id !== (m.id as string)); liveMeters.delete(m.id as string); } else {
@@ -159,6 +167,9 @@ export const liveCmd = {
   putRing: (patch: Partial<BeRing['config']>) => cmd(async () => {
     try { setRing(await api.putRing(patch)); } catch (e) { try { setRing(await api.ring()); } catch { /* */ } throw e; } // abgelehnt: die Anzeige zeigt wieder den Stand des Backends
   }),
+  createExport: async (body: Record<string, unknown>): Promise<boolean> => { try { upsertExport(await api.createExport(body)); return true; } catch (e) { fail(e); return false; } },
+  cancelExport: (id: string) => cmd(async () => { upsertExport(await api.cancelExport(id)); }),
+  deleteExport: (id: string) => cmd(async () => { await api.deleteExport(id); upsertExport({ id, state: 'deleted' } as BeExport); }),
   setGood: (id: string, good: boolean) => cmd(async () => { addTake(await api.patchTake(id, { good })); }),
   deleteTake: (id: string) => cmd(async () => { await api.deleteTake(id); set({ takes: snap.takes.filter((t) => t.id !== id) }); }),
 };

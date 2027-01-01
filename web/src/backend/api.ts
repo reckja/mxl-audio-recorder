@@ -32,6 +32,16 @@ export interface BeTake {
   durationFrames: number | null; files: BeTakeFile[]; ring?: boolean; good?: boolean;
 }
 
+export interface BeExportFile { name: string; track: string; section: string; channels: number; bitDepth: number; frames: number; bytes: number; rf64: boolean; state: 'pending' | 'writing' | 'done' }
+export interface BeExport {
+  id: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'deleted'; createdUnix: number; startedUnix: number | null; finishedUnix: number | null; options: Record<string, unknown>;
+  progress: { framesDone: number; framesTotal: number; fraction: number; filesDone: number; filesTotal: number; current: string | null };
+  throttled: boolean; recording: boolean; estimatedBytes: number; files: BeExportFile[]; skipped: { track: string; reason: string }[]; clippedSamples: number; error: { code: string; message: string } | null;
+}
+export type BeExportRange = { kind: 'all' } | { kind: 'free' | 'selection'; a: number; b: number } | { kind: 'markers'; from: string; to: string } | { kind: 'sections'; markers?: string[] };
+/** Projekt, nur Lesen (Gruppen, Marker und Anfang für den Export-Dialog) */
+export interface BeProject { groups: { id: string; name: string }[]; tracks: { id: string; groupId: string }[]; clips: { start: number; live?: boolean }[]; markers: { id: string; t: number; name: string }[] }
+
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }
@@ -83,6 +93,11 @@ export const api = {
   putMonitor: (session: string, select: { input: string; channel?: number }[]) => req<BeMonitor>('PUT', `/monitor/${session}`, { select }),
   keepalive: (session: string) => req<void>('POST', `/monitor/${session}/keepalive`),
   deleteMonitor: (session: string) => req<void>('DELETE', `/monitor/${session}`),
+  project: () => req<BeProject>('GET', '/project'),
+  exports: () => req<{ exports: BeExport[] }>('GET', '/exports'),
+  createExport: (body: Record<string, unknown>) => req<BeExport>('POST', '/exports', body),
+  cancelExport: (id: string) => req<BeExport>('POST', `/exports/${id}/cancel`),
+  deleteExport: (id: string) => req<void>('DELETE', `/exports/${id}`),
   deleteTake: (id: string) => req<void>('DELETE', `/takes/${encodeURIComponent(id)}`),
 };
 
@@ -98,4 +113,12 @@ export async function probeBackend(timeoutMs = 1500): Promise<{ name: string; ve
     const j = await r.json();
     return j && typeof j === 'object' && typeof j.apiVersion === 'number' ? j : null;
   } catch { return null; } finally { clearTimeout(to); }
+}
+
+/** ZIP eines Exports mit Token holen (ein Link kann keinen Authorization-Header senden); Name aus Content-Disposition */
+export async function downloadExport(id: string): Promise<{ blob: Blob; name: string }> {
+  const r = await raw('GET', `/exports/${id}/download`);
+  if (!r.ok) { let c = ''; try { c = ((await r.json()) as { error?: { code?: string } }).error?.code ?? ''; } catch { /* */ } throw new ApiError(r.status, c || 'internal', `HTTP ${r.status}`); }
+  const cd = r.headers.get('content-disposition') ?? ''; const m = /filename="?([^";]+)"?/.exec(cd);
+  return { blob: await r.blob(), name: m ? m[1] : `export-${id.slice(0, 8)}.zip` };
 }

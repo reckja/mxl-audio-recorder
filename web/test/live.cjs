@@ -116,7 +116,7 @@ const toastHas = (p, re, ms = 3000) => until(async () => re.test(await toast(p))
 
   // 7. Noch nicht am Backend: ausgegraut, Hinweis, keine Anfrage
   const n0 = m.log.length;
-  const soonSel = ['[data-learn="act:split"]', '[data-learn="act:marker"]', '[data-create=group]', '[data-export-btn]', '[data-learn="act:play"]', '[data-range-op=mute]', '[data-track-id="in-1"] .tb.mute'];
+  const soonSel = ['[data-learn="act:split"]', '[data-learn="act:marker"]', '[data-create=group]', '[data-learn="act:play"]', '[data-range-op=mute]', '[data-track-id="in-1"] .tb.mute'];
   let allSoon = true; const bad = [];
   for (const s of soonSel) { const e = p.locator(s).first(); const cls = (await e.getAttribute('class')) || ''; const ti = (await e.getAttribute('title')) || ''; if (!/soon/.test(cls) || !/folgt in einer späteren Version/.test(ti)) { allSoon = false; bad.push(s); } }
   ok('L7 not-yet functions are greyed out with the "later version" tooltip', allSoon, bad.join(' '));

@@ -16,6 +16,9 @@ versioning follows SemVer.
 - Pass-through switch per track (`PATCH /inputs/{id}` with `thru`) and the state of `thruLive`.
 - Monitoring over WebRTC: monitor session, WHEP exchange in the browser, keepalive, retry on 404 and 503,
   readable errors (`unsupported_format`, `monitor_limit`), downmix note and the mix the backend reports.
+- Export dialog: creates export jobs (`POST /exports`: scope, range, bit depth, dither, split, cue markers, bad clips,
+  mute/solo), follows progress from the WebSocket `export` message, cancel, delete and ZIP download (with a token the
+  file is fetched with `Authorization`). Groups and markers are read from `GET /project`.
 
 ### Added (milestone 11, export, backend only)
 - **Export jobs** (SPECIFICATION.md 9.3 and 9.4, proposal): `POST/GET /api/v1/exports`, `GET/DELETE

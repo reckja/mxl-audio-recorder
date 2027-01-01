@@ -105,7 +105,7 @@ export function TopBar() {
       {live && <LiveConnBadge />}
       <button className={`btn ${learnSt.on ? 'on' : ''}`} data-learn-toggle aria-pressed={learnSt.on} title={show ? LOCK_MSG : t('Lernmodus: Bedienelement anklicken, Taste oder MIDI zuordnen')} onClick={() => { if (show) { dispatch({ type: 'toast', msg: LOCK_MSG }); return; } if (learnSt.on) stopLearn(); else startLearn(); }}>{t('Lernen')}</button>
       <button className="btn" data-manual title={t('Handbuch in neuem Fenster öffnen')} onClick={() => { if (!openManual(s.settings.lang)) dispatch({ type: 'toast', msg: 'Pop-up blockiert: Handbuch konnte nicht geöffnet werden' }); }}>{t('Handbuch')}</button>
-      <Btn className="btn" soon={live} locked={show} data-export-btn title={t('Exportieren…')} onClick={() => dispatch({ type: 'set', patch: { dialog: 'export' } })}>{t('Export…')}</Btn>
+      <Btn className="btn" locked={show && !live} data-export-btn title={t('Exportieren…')} onClick={() => dispatch({ type: 'set', patch: { dialog: 'export' } })}>{t('Export…')}</Btn>
       <div className="menuwrap">
         <button className="btn iconbtn" title={t('Menü')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>&#9776;</button>
         {menu && (<>

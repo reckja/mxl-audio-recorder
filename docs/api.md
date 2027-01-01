@@ -197,12 +197,12 @@ The web UI in `web/` uses this API when it is served from the same origin (it pr
 `GET /api/v1/version`; a JSON answer with `apiVersion` is required, a 401 `unauthorized` also counts as a
 backend). It reads `state`, then follows the WebSocket, and calls `POST/PATCH/DELETE /inputs`
 (including `thru`), `POST /inputs/arm`, `PUT /mode`, `POST /transport/record|stop`, `GET /takes`,
-`PATCH /takes/{id}` (good), `DELETE /takes/{id}`, `GET/PUT /ring` and the monitor session
+`PATCH /takes/{id}` (good), `DELETE /takes/{id}`, `GET /project` (read only, for the export dialog), the export jobs (`/exports`, cancel, delete, download), `GET/PUT /ring` and the monitor session
 (`PUT|DELETE /monitor/{session}`, `POST .../keepalive`, `POST /whep/{path}`). With `API_TOKEN` set it asks
 for the token once (password field), keeps it in `sessionStorage` only and sends it as `Bearer` and as the
 WebSocket sub-protocol. Recording time is taken from `live.recordedFrames` (48 kHz), the meters show
 `peakDb`, `writeBufferFill` is read as a fraction 0 to 1. Everything else in the UI (editing, markers, groups,
-export, playback) stays greyed out ("follows in a later version"). See SPECIFICATION.md 13.2.
+playback) stays greyed out ("follows in a later version"). See SPECIFICATION.md 13.2.
 
 ## Ring recording and pass-through (proposals)
 

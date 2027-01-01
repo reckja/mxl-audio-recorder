@@ -23,6 +23,8 @@ function startMock(opts = {}) {
     engine: { available: true, error: null, realtime: false }, freeBytes: 250e9, fill: 0.02,
     ring: { on: false, by: 'time', minutes: 240, gb: 100, protect: true },
     ringStatus: { active: false, takeId: null, segmentFrames: 0, segments: 0, windowFrames: 0, windowBytes: 0, prunedSegments: 0, prunedTakes: 0, limitExceeded: false, limitFrames: 240 * 60 * SR, limitBytes: null, rateBytesPerSecond: null, recordableFrames: 3600 * SR, freeBytes: 250e9 },
+    exports: [], exportMs: 900, exportN: 1,
+    project: { groups: [{ id: 'g1', name: 'Gruppe 1', color: '#4f8fd6', collapsed: false }], markers: [{ id: 'm1', t: 48000, name: 'Intro' }, { id: 'm2', t: 480000, name: 'Outro' }], clips: [] },
     monitor: { available: true, whepStatus: 201, sessions: {}, limit: 8, unsupportedNoChannel: true },
   };
   const log = []; const clients = new Set(); const timers = [];
@@ -42,6 +44,19 @@ function startMock(opts = {}) {
   };
   const status = () => ({ connectedChannels: st.inputs.reduce((a, i) => a + i.channels, 0), armedUnconnected: st.inputs.filter((i) => i.armed && i.connection.state === 'disconnected').length, writeBufferFill: st.fill, freeBytes: st.freeBytes });
   const ringView = () => ({ config: st.ring, status: st.ringStatus });
+  const jobView = (j) => ({ id: j.id, state: j.state, createdUnix: j.createdUnix, startedUnix: j.startedUnix ?? null, finishedUnix: j.finishedUnix ?? null, options: j.options,
+    progress: { framesDone: Math.round(j.f * j.files.length * 480000), framesTotal: j.files.length * 480000, fraction: j.f, filesDone: j.state === 'done' ? j.files.length : 0, filesTotal: j.files.length, current: null },
+    throttled: !!j.throttled, recording: !!st.recording, estimatedBytes: j.files.length * 2880044, files: j.files.map((f) => ({ ...f, state: j.state === 'done' ? 'done' : j.state === 'running' ? 'writing' : 'pending' })), skipped: j.skipped, clippedSamples: 0, error: j.error });
+  const ejob = (j) => {
+    setTimeout(() => { if (j.state !== 'queued') return; j.state = 'running'; j.startedUnix = Math.floor(Date.now() / 1000); bcast({ type: 'export', event: 'state', job: jobView(j) }); }, 80);
+    j.timer = setInterval(() => {
+      if (j.state !== 'running') return;
+      j.f = Math.min(1, j.f + 120 / st.exportMs);
+      if (st.exportFail) { j.state = 'failed'; j.error = { code: st.exportFail, message: 'x' }; clearInterval(j.timer); bcast({ type: 'export', event: 'state', job: jobView(j) }); return; }
+      if (j.f >= 1) { j.state = 'done'; j.finishedUnix = Math.floor(Date.now() / 1000); clearInterval(j.timer); bcast({ type: 'export', event: 'state', job: jobView(j) }); } else bcast({ type: 'export', event: 'progress', job: jobView(j) });
+    }, 120);
+    timers.push(j.timer);
+  };
   const state = () => ({ version: '0.0.0-test', mode: st.mode, engine: st.engine, recording: st.recording, inputs: st.inputs.map(view), status: status(), ring: ringView() });
   const send = (s, m) => { try { s.write(frame(JSON.stringify(m))); } catch { /* Client weg */ } };
   const bcast = (m) => clients.forEach((s) => send(s, m));
@@ -107,6 +122,32 @@ function startMock(opts = {}) {
       st.takes.push(t); st.recording = null; bcast({ type: 'recording', recording: null, take: takeView(t) }); return json(res, 200, { take: takeView(t) });
     }
     if (r === '/takes' && m === 'GET') return json(res, 200, { takes: [...st.takes, ...(st.recording ? [{ id: st.recording.takeId, name: st.recording.name, createdUnix: Math.floor(st.recStart / 1000), complete: false, slots: [] }] : [])].map(takeView) });
+    if (r === '/project' && m === 'GET') return json(res, 200, { format: 'arec-project', version: 1, nextId: 10, revision: 1, canUndo: false, canRedo: false, groups: st.project.groups, tracks: st.inputs.map((i) => ({ id: i.id, name: i.name ?? i.label, format: i.format ?? 'mono', groupId: 'g1', mute: false, solo: false, expanded: false, folded: false })), takes: [], clips: st.project.clips, markers: st.project.markers, envs: [] });
+    if (r === '/exports' && m === 'GET') return json(res, 200, { exports: st.exports.map(jobView) });
+    if (r === '/exports' && m === 'POST') {
+      if (st.mode === 'show') return err(res, 409, 'show_mode');
+      const known = ['range', 'tracks', 'groupId', 'bitDepth', 'dither', 'split', 'container', 'markers', 'includeBad', 'applyMuteSolo', 'includeRunning'];
+      if (!b.range || Object.keys(b).some((k) => !known.includes(k))) return err(res, 400, 'invalid_request');
+      const tr = b.tracks ?? st.inputs.map((i) => i.id);
+      if (!tr.length) return err(res, 400, 'nothing_to_export');
+      if (st.exports.filter((j) => j.state === 'queued' || j.state === 'running').length >= (st.exportLimit ?? 5)) return err(res, 409, 'export_queue_full');
+      const id = crypto.randomBytes(16).toString('hex');
+      const j = { id, state: 'queued', createdUnix: Math.floor(Date.now() / 1000), options: b, f: 0, files: tr.map((t) => ({ name: `Session_${t}.wav`, track: t, section: 'Session', channels: 2, bitDepth: b.bitDepth ?? 24, frames: 480000, bytes: 2880044, rf64: false, state: 'pending' })), skipped: [], error: null };
+      st.exports.push(j); ejob(j); return json(res, 201, jobView(j));
+    }
+    if ((mm = /^\/exports\/([0-9a-f]{32})(\/cancel|\/download|\/files\/.+)?$/.exec(r))) {
+      const j = st.exports.find((x) => x.id === mm[1]); if (!j) return err(res, 404, 'not_found');
+      if (!mm[2] && m === 'GET') return json(res, 200, jobView(j));
+      if (!mm[2] && m === 'DELETE') { clearInterval(j.timer); st.exports = st.exports.filter((x) => x !== j); bcast({ type: 'export', event: 'state', job: { ...jobView(j), state: 'deleted' } }); return json(res, 204); }
+      if (mm[2] === '/cancel' && m === 'POST') {
+        if (j.state !== 'queued' && j.state !== 'running') return err(res, 409, 'export_finished');
+        clearInterval(j.timer); j.state = 'cancelled'; j.finishedUnix = Math.floor(Date.now() / 1000); bcast({ type: 'export', event: 'state', job: jobView(j) }); return json(res, 200, jobView(j));
+      }
+      if (mm[2] === '/download' && m === 'GET') {
+        if (j.state !== 'done') return err(res, 409, 'export_not_done');
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="export-${j.id.slice(0, 8)}.zip"` }); res.end(Buffer.from('PK\x03\x04mock-zip')); return;
+      }
+    }
     if (r === '/ring' && m === 'GET') return json(res, 200, ringView());
     if (r === '/ring' && m === 'PUT') {
       if (st.mode === 'show') return err(res, 409, 'show_mode');
@@ -202,7 +243,7 @@ function startMock(opts = {}) {
       send(m2) { bcast(m2); },
       setToken(t) { opts.token = t; },
       dropClients() { clients.forEach((s) => s.destroy()); clients.clear(); },
-      close() { timers.forEach(clearInterval); clients.forEach((s) => s.destroy()); server.close(); },
+      close() { timers.forEach(clearInterval); clients.forEach((s) => s.destroy()); server.close(); st.exports.forEach((j) => clearInterval(j.timer)); },
     });
   }));
 }
