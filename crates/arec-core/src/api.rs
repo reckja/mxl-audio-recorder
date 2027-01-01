@@ -18,6 +18,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
+use crate::config::Secret;
 use crate::control::{ApiError, RecordRequest, Recorder};
 use crate::http::Mode;
 use crate::VERSION;
@@ -40,8 +41,10 @@ impl IntoResponse for ApiError {
 type Rec = State<Arc<Recorder>>;
 type ApiResult<T> = Result<T, ApiError>;
 
-/// The API routes, mounted on `/api/v1`. Merge with [`crate::http::router`].
-pub fn router(recorder: Arc<Recorder>) -> Router {
+/// The API routes, mounted on `/api/v1`. Merge with [`crate::http::router`]. With a
+/// `token` every request under `/api/v1` (also unknown paths and the WebSocket) must
+/// present it first (SPECIFICATION.md 14.1); `None` leaves the API open.
+pub fn router(recorder: Arc<Recorder>, token: Option<Secret>) -> Router {
     let api = Router::new()
         .route("/version", get(version))
         .route("/health", get(health))
@@ -65,6 +68,14 @@ pub fn router(recorder: Arc<Recorder>) -> Router {
         .route("/ws", get(ws))
         .fallback(|| async { ApiError::not_found("there is no such endpoint") })
         .with_state(recorder);
+    let api = match token {
+        // Added last, so it is the outermost layer and also covers the fallback.
+        Some(t) => api.layer(axum::middleware::from_fn_with_state(
+            Arc::new(t),
+            crate::auth::require,
+        )),
+        None => api,
+    };
     Router::new().nest("/api/v1", api)
 }
 
@@ -253,7 +264,11 @@ async fn delete_take(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusC
 // ---- WebSocket ------------------------------------------------------------------------
 
 async fn ws(State(r): Rec, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| client(r, socket))
+    // The browser offers `arec.v1` next to the token protocol; only `arec.v1` is selected,
+    // so the token is never sent back.
+    upgrade
+        .protocols([crate::auth::WS_PROTOCOL])
+        .on_upgrade(move |socket| client(r, socket))
 }
 
 /// Send one message; a client that does not take it within `timeout` is gone.

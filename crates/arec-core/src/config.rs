@@ -82,6 +82,10 @@ impl std::error::Error for ConfigError {}
 pub struct Secret(String);
 
 impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Secret(value.into())
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -226,7 +230,7 @@ impl Settings {
                 None => 10,
             },
             recorder_rt_priority: rt_priority(&get)?,
-            api_token: text(&get, "API_TOKEN")?.map(Secret),
+            api_token: api_token(&get)?,
             widget_frame_ancestors: text(&get, "WIDGET_FRAME_ANCESTORS")?
                 .unwrap_or_else(|| "'self'".into()),
             web_root: path(&get, "WEB_ROOT")?,
@@ -267,6 +271,18 @@ fn text(get: Getter, key: &str) -> Result<Option<String>, ConfigError> {
         None => Ok(None),
         Some(v) if v.trim() != v => Err(ConfigError::new(key, "leading/trailing whitespace")),
         Some(v) => Ok(Some(v)),
+    }
+}
+
+/// `API_TOKEN`: absent, or 16 to 128 characters of a safe alphabet (SPECIFICATION 14.1).
+/// The error never contains the value.
+fn api_token(get: Getter) -> Result<Option<Secret>, ConfigError> {
+    match text(get, "API_TOKEN")? {
+        None => Ok(None),
+        Some(v) => {
+            crate::auth::validate_token(&v).map_err(|why| ConfigError::new("API_TOKEN", why))?;
+            Ok(Some(Secret(v)))
+        }
     }
 }
 
@@ -435,7 +451,7 @@ mod tests {
                 ("MXL_CLEANUP_ON_EXIT", "1"),
                 ("RECORDER_RT_PRIORITY", "49"),
                 ("NMOS_TAGS", r#"{"a":["b"]}"#),
-                ("API_TOKEN", "s3cret"),
+                ("API_TOKEN", "s3cret-s3cret-s3cret"),
             ]),
             None,
         )
@@ -446,7 +462,10 @@ mod tests {
         assert!(s.nmos_dns_sd && s.mxl_cleanup_on_exit);
         assert_eq!(s.recorder_rt_priority, Some(49));
         assert_eq!(s.nmos_tags.len(), 1);
-        assert_eq!(s.api_token.as_ref().unwrap().expose(), "s3cret");
+        assert_eq!(
+            s.api_token.as_ref().unwrap().expose(),
+            "s3cret-s3cret-s3cret"
+        );
     }
 
     #[test]
@@ -496,9 +515,32 @@ mod tests {
 
     #[test]
     fn api_token_never_in_debug_or_display() {
-        let s = Settings::from_sources(env(&[("API_TOKEN", "topsecret")]), None).unwrap();
+        let s = Settings::from_sources(env(&[("API_TOKEN", "topsecret-topsecret")]), None).unwrap();
         assert!(!format!("{s:?}").contains("topsecret"));
         assert!(!format!("{}", s.api_token.as_ref().unwrap()).contains("topsecret"));
+    }
+
+    #[test]
+    fn api_token_format_is_checked_and_not_echoed() {
+        for bad in [
+            "qx-7",
+            "has space in it, long enough",
+            "ümlaut-ümlaut-ümlaut",
+        ] {
+            let e = Settings::from_sources(env(&[("API_TOKEN", bad)]), None).unwrap_err();
+            assert_eq!(e.key, "API_TOKEN");
+            assert!(!format!("{e}").contains(bad), "{e}");
+            assert_eq!(crate::AppError::from(e).exit_code(), 78);
+        }
+        let long = "a".repeat(129);
+        assert!(Settings::from_sources(env(&[("API_TOKEN", &long)]), None).is_err());
+        let ok = "a".repeat(16);
+        assert!(Settings::from_sources(env(&[("API_TOKEN", &ok)]), None).is_ok());
+        // Empty counts as not set (open API).
+        assert!(Settings::from_sources(env(&[("API_TOKEN", "")]), None)
+            .unwrap()
+            .api_token
+            .is_none());
     }
 
     #[test]

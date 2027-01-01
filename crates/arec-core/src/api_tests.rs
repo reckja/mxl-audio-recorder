@@ -19,6 +19,7 @@ use crate::engine::{Engine, EngineConfig, MonotonicClock};
 use crate::http::{self, AppState};
 use crate::inputs::ActivationRequest;
 
+const TOKEN: &str = "test-token-0123456789-abcdef";
 const EPOCH: u64 = 1_000_000_000_000_000_000;
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -35,6 +36,10 @@ struct Rig {
 }
 
 fn settings(dir: &std::path::Path) -> Settings {
+    settings_with_token(dir, None)
+}
+
+fn settings_with_token(dir: &std::path::Path, token: Option<&str>) -> Settings {
     let m: HashMap<String, String> = [
         ("STATE_DIR", dir.join("state")),
         ("LIBRARY_DIR", dir.join("library")),
@@ -45,6 +50,7 @@ fn settings(dir: &std::path::Path) -> Settings {
         ("NMOS_HOST_ADDRESS".to_string(), "192.0.2.10".to_string()),
         ("NMOS_SEED".to_string(), "api-test".to_string()),
     ])
+    .chain(token.map(|t| ("API_TOKEN".to_string(), t.to_string())))
     .collect();
     Settings::from_sources(move |k| m.get(k).cloned(), None).unwrap()
 }
@@ -62,8 +68,19 @@ impl Rig {
         Self::with(tempfile::tempdir().unwrap(), loaded()).await
     }
 
+    /// A rig whose API demands `TOKEN`.
+    async fn secured() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = settings_with_token(dir.path(), Some(TOKEN));
+        Self::with_cfg(dir, cfg, loaded()).await
+    }
+
     async fn with(dir: tempfile::TempDir, mxl: MxlState) -> Rig {
         let cfg = settings(dir.path());
+        Self::with_cfg(dir, cfg, mxl).await
+    }
+
+    async fn with_cfg(dir: tempfile::TempDir, cfg: Settings, mxl: MxlState) -> Rig {
         let clock = Arc::new(MonotonicClock::new(EPOCH));
         let factory = Arc::new(FakeFactory::default());
         let mut ecfg = EngineConfig::from_settings(&cfg);
@@ -84,7 +101,8 @@ impl Rig {
         let rec = Recorder::build(&cfg, engine, mxl, app.clone()).unwrap();
         rec.start_background();
         rec.spawn_readiness();
-        let router = http::router(app.clone()).merge(super::router(rec.clone()));
+        let router =
+            http::router(app.clone()).merge(super::router(rec.clone(), cfg.api_token.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1288,4 +1306,247 @@ async fn shutdown_closes_the_running_take() {
     let wav = hound::WavReader::open(r.library().join("run").join("in-1_01.wav")).unwrap();
     assert!(wav.len() > 10_000);
     assert_eq!(r.rec.recording(), None);
+}
+
+// ---- Authentication (SPECIFICATION.md 14.1) -----------------------------------------------
+
+mod auth {
+    use super::*;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    async fn req(
+        rig: &Rig,
+        m: reqwest::Method,
+        path: &str,
+        authorization: Option<&str>,
+    ) -> reqwest::Response {
+        let mut r = rig.http.request(m, rig.url(path));
+        if let Some(a) = authorization {
+            r = r.header("authorization", a);
+        }
+        r.send().await.unwrap()
+    }
+
+    async fn assert_401(r: reqwest::Response) {
+        assert_eq!(r.status().as_u16(), 401);
+        assert_eq!(r.headers()["www-authenticate"], "Bearer");
+        let body = r.text().await.unwrap();
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"]["code"], "unauthorized", "{body}");
+        assert!(!body.contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn without_a_token_setting_the_api_is_open() {
+        let rig = Rig::new().await;
+        assert_eq!(rig.get("/api/v1/version").await.0, 200);
+        assert_eq!(rig.post("/api/v1/inputs", json!({})).await.0, 201);
+    }
+
+    #[tokio::test]
+    async fn rest_without_a_token_is_401() {
+        let rig = Rig::secured().await;
+        assert_401(req(&rig, reqwest::Method::GET, "/api/v1/state", None).await).await;
+    }
+
+    #[tokio::test]
+    async fn rest_with_a_wrong_token_is_401() {
+        let rig = Rig::secured().await;
+        for bad in [
+            "Bearer wrong",
+            "Bearer ",
+            "Bearer",
+            &format!("Bearer {TOKEN}x"),
+            &format!("Bearer {}", &TOKEN[..TOKEN.len() - 1]),
+            &format!("Basic {TOKEN}"),
+            TOKEN,
+        ] {
+            assert_401(req(&rig, reqwest::Method::GET, "/api/v1/state", Some(bad)).await).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn rest_with_the_right_token_works() {
+        let rig = Rig::secured().await;
+        for scheme in ["Bearer", "bearer", "BEARER"] {
+            let r = req(
+                &rig,
+                reqwest::Method::GET,
+                "/api/v1/state",
+                Some(&format!("{scheme} {TOKEN}")),
+            )
+            .await;
+            assert_eq!(r.status().as_u16(), 200);
+        }
+    }
+
+    #[tokio::test]
+    async fn every_method_and_unknown_paths_are_protected() {
+        let rig = Rig::secured().await;
+        for (m, p) in [
+            (reqwest::Method::POST, "/api/v1/inputs"),
+            (reqwest::Method::PATCH, "/api/v1/inputs/in-1"),
+            (reqwest::Method::DELETE, "/api/v1/inputs/in-1"),
+            (reqwest::Method::PUT, "/api/v1/mode"),
+            (reqwest::Method::POST, "/api/v1/transport/record"),
+            (reqwest::Method::DELETE, "/api/v1/takes/x"),
+            (reqwest::Method::GET, "/api/v1/nope"),
+            (reqwest::Method::OPTIONS, "/api/v1/state"),
+        ] {
+            assert_401(req(&rig, m, p, None).await).await;
+        }
+        // Nothing was changed by the refused requests.
+        let ok = format!("Bearer {TOKEN}");
+        let r = req(&rig, reqwest::Method::GET, "/api/v1/inputs", Some(&ok)).await;
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["inputs"].as_array().unwrap().len(), 0);
+        let r = req(&rig, reqwest::Method::GET, "/api/v1/nope", Some(&ok)).await;
+        assert_eq!(r.status().as_u16(), 404);
+    }
+
+    #[tokio::test]
+    async fn probes_and_metrics_stay_open() {
+        let rig = Rig::secured().await;
+        for p in ["/livez", "/metrics"] {
+            assert_eq!(
+                req(&rig, reqwest::Method::GET, p, None).await.status(),
+                200,
+                "{p}"
+            );
+        }
+        // /readyz is 200 or 503 depending on readiness, never 401.
+        let st = req(&rig, reqwest::Method::GET, "/readyz", None)
+            .await
+            .status();
+        assert_ne!(st.as_u16(), 401);
+    }
+
+    fn ws_request(
+        rig: &Rig,
+        auth: Option<&str>,
+        protocols: Option<&str>,
+    ) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+        let mut r = format!("ws://{}/api/v1/ws", rig.base)
+            .into_client_request()
+            .unwrap();
+        if let Some(a) = auth {
+            r.headers_mut()
+                .insert("authorization", HeaderValue::from_str(a).unwrap());
+        }
+        if let Some(p) = protocols {
+            r.headers_mut()
+                .insert("sec-websocket-protocol", HeaderValue::from_str(p).unwrap());
+        }
+        r
+    }
+
+    fn refused_with_401(e: tokio_tungstenite::tungstenite::Error) -> bool {
+        matches!(e, tokio_tungstenite::tungstenite::Error::Http(r) if r.status().as_u16() == 401)
+    }
+
+    #[tokio::test]
+    async fn websocket_without_or_with_a_wrong_token_is_401() {
+        let rig = Rig::secured().await;
+        for (a, p) in [
+            (None, None),
+            (Some("Bearer wrong"), None),
+            (None, Some("arec.v1")),
+            (None, Some("arec.v1, arec.token.wrong")),
+            // An invalid header is not rescued by a valid protocol.
+            (
+                Some("Bearer wrong"),
+                Some("arec.v1, arec.token.test-token-0123456789-abcdef"),
+            ),
+        ] {
+            let e = tokio_tungstenite::connect_async(ws_request(&rig, a, p))
+                .await
+                .unwrap_err();
+            assert!(refused_with_401(e), "{a:?} {p:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn websocket_with_the_bearer_header_works() {
+        let rig = Rig::secured().await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_request(
+            &rig,
+            Some(&format!("Bearer {TOKEN}")),
+            None,
+        ))
+        .await
+        .unwrap();
+        let first = ws.next().await.unwrap().unwrap();
+        let v: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(v["type"], "state");
+    }
+
+    #[tokio::test]
+    async fn websocket_with_the_protocol_token_works_and_does_not_echo_it() {
+        let rig = Rig::secured().await;
+        let p = format!("arec.v1, arec.token.{TOKEN}");
+        let (mut ws, resp) = tokio_tungstenite::connect_async(ws_request(&rig, None, Some(&p)))
+            .await
+            .unwrap();
+        // The server selects arec.v1 only; the token is never sent back.
+        assert_eq!(resp.headers()["sec-websocket-protocol"], "arec.v1");
+        let first = ws.next().await.unwrap().unwrap();
+        let v: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(v["type"], "state");
+    }
+
+    #[tokio::test]
+    async fn a_token_in_the_query_is_not_accepted() {
+        let rig = Rig::secured().await;
+        let r = rig
+            .http
+            .get(rig.url(&format!("/api/v1/state?token={TOKEN}&access_token={TOKEN}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 401);
+    }
+
+    #[tokio::test]
+    async fn the_ui_is_reachable_without_a_token() {
+        let rig = Rig::secured().await;
+        let web = tempfile::tempdir().unwrap();
+        std::fs::write(web.path().join("index.html"), "<html>ui</html>").unwrap();
+        std::fs::write(web.path().join("app.js"), "1").unwrap();
+        let root = crate::webui::WebRoot::open(web.path());
+        let app = http::router(rig.app.clone())
+            .merge(super::super::router(
+                rig.rec.clone(),
+                Some(crate::config::Secret::new(TOKEN)),
+            ))
+            .merge(crate::webui::router(root));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let c = reqwest::Client::new();
+        for (p, want) in [
+            ("/", 200),
+            ("/app.js", 200),
+            ("/api/v1/state", 401),
+            ("/livez", 200),
+        ] {
+            let r = c.get(format!("http://{addr}{p}")).send().await.unwrap();
+            assert_eq!(r.status().as_u16(), want, "{p}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_token_does_not_appear_in_metrics() {
+        let rig = Rig::secured().await;
+        let body = rig
+            .http
+            .get(rig.url("/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!body.contains(TOKEN));
+    }
 }
