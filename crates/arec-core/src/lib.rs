@@ -11,6 +11,7 @@ pub mod monitor;
 pub mod nmos;
 pub mod project;
 pub mod ring;
+pub mod senders;
 pub mod state;
 pub mod takes;
 pub mod webui;

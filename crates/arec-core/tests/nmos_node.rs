@@ -10,6 +10,7 @@ use arec_core::config::Settings;
 use arec_core::inputs::testing::{FakeEngine, SwitchPolicy};
 use arec_core::inputs::{Connection, LockReason};
 use arec_core::nmos::{Deps, InputNode};
+use arec_core::senders::testing::FakeThru;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -170,6 +171,7 @@ async fn start(
             attach: engine.clone(),
             policy: policy.clone(),
             labels: None,
+            thru: None,
         },
     )
     .unwrap();
@@ -303,6 +305,7 @@ async fn start_with_domain(engine: FakeEngine, registry: Option<SocketAddr>) -> 
             attach: engine.clone(),
             policy: policy.clone(),
             labels: None,
+            thru: None,
         },
     )
     .unwrap();
@@ -519,6 +522,7 @@ async fn connections_and_slots_survive_a_restart() {
                 attach: engine,
                 policy: Arc::new(arec_core::inputs::AllowAll),
                 labels: None,
+                thru: None,
             },
         )
         .unwrap()
@@ -677,4 +681,448 @@ async fn labels_are_read_from_the_query_api_only_when_configured() {
     assert_eq!(r.sender_label(id(10)).await, None);
     let dead = arec_core::nmos::QueryLabelResolver::new("http://127.0.0.1:1");
     assert_eq!(dead.sender_label(id(9)).await, None);
+}
+
+// ---- senders of the pass-through (SPECIFICATION.md 3.4) ---------------------------------
+
+const OUT_DOMAIN: Uuid = Uuid::from_u128(0x0a0b0c0d_1111_4222_8333_444455556666);
+
+struct Out {
+    f: Fixture,
+    thru: Arc<FakeThru>,
+}
+
+/// A node with a visible input domain and an output domain for the senders.
+async fn start_out(engine: FakeEngine, registry: Option<SocketAddr>, domain: Option<Uuid>) -> Out {
+    let scan = tempfile::tempdir().unwrap();
+    domain_dir(scan.path());
+    if let Some(d) = domain {
+        // The output domain is visible to the node (its own directory is scanned).
+        let dir = scan.path().join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("domain_def.json"),
+            json!({"id": d.to_string(), "label": "Out"}).to_string(),
+        )
+        .unwrap();
+    }
+    let state_dir = tempfile::tempdir().unwrap();
+    let engine = Arc::new(engine);
+    let policy = Arc::new(SwitchPolicy::default());
+    let thru = Arc::new(FakeThru::new(domain));
+    let mut vars: HashMap<String, String> = HashMap::new();
+    vars.insert("STATE_DIR".into(), state_dir.path().display().to_string());
+    vars.insert("NMOS_SEED".into(), "integration-seed".into());
+    vars.insert("NMOS_HOST_ADDRESS".into(), "192.0.2.10".into());
+    vars.insert("NMOS_LABEL".into(), "Test Recorder".into());
+    vars.insert(
+        "MXL_DOMAIN_SCAN_PATH".into(),
+        scan.path().display().to_string(),
+    );
+    if let Some(r) = registry {
+        vars.insert("NMOS_REGISTRY_ADDRESS".into(), r.ip().to_string());
+        vars.insert("NMOS_REGISTRY_PORT".into(), r.port().to_string());
+        vars.insert("NMOS_QUERY_PORT".into(), r.port().to_string());
+    }
+    let cfg = Settings::from_sources(move |k| vars.get(k).cloned(), None).unwrap();
+    let node = InputNode::build(
+        &cfg,
+        Deps {
+            attach: engine.clone(),
+            policy: policy.clone(),
+            labels: None,
+            thru: Some(thru.clone()),
+        },
+    )
+    .unwrap();
+    let server = node.bind(([127, 0, 0, 1], 0).into()).await.unwrap();
+    let addr = server.local_addr().unwrap();
+    node.restore().await;
+    tokio::spawn(server.run());
+    node.node().start_registration();
+    Out {
+        f: Fixture {
+            node,
+            addr,
+            engine,
+            policy,
+            state_dir,
+            _scan: Some(scan),
+            client: reqwest::Client::new(),
+        },
+        thru,
+    }
+}
+
+impl Fixture {
+    fn sender_id(&self, key: &str) -> Uuid {
+        self.node
+            .node()
+            .resource_id(mxl_nmos::ResourceType::Sender, key)
+    }
+
+    async fn list(&self, what: &str) -> Vec<Value> {
+        self.get(&format!("/x-nmos/node/v1.3/{what}"))
+            .await
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    async fn sender_active(&self, key: &str) -> Value {
+        self.get(&format!(
+            "/x-nmos/connection/v1.2/single/senders/{}/active",
+            self.sender_id(key)
+        ))
+        .await
+    }
+
+    async fn sender_staged(&self, key: &str) -> Value {
+        self.get(&format!(
+            "/x-nmos/connection/v1.2/single/senders/{}/staged",
+            self.sender_id(key)
+        ))
+        .await
+    }
+
+    async fn patch_sender(&self, key: &str, body: Value) -> (StatusCode, Value) {
+        let r = self
+            .client
+            .patch(self.url(&format!(
+                "/x-nmos/connection/v1.2/single/senders/{}/staged",
+                self.sender_id(key)
+            )))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        (r.status(), r.json().await.unwrap())
+    }
+
+    async fn sender_enable(&self, key: &str, on: bool) -> (StatusCode, Value) {
+        self.patch_sender(
+            key,
+            json!({"master_enable": on, "activation": {"mode": "activate_immediate"}}),
+        )
+        .await
+    }
+}
+
+fn out_flow(slot: &str, channels: usize) -> Uuid {
+    arec_core::engine::libmxl::output_flow_id(OUT_DOMAIN, slot, channels)
+}
+
+#[tokio::test]
+async fn a_connected_input_has_source_flow_and_sender_with_the_mirrored_switch() {
+    let flow = id(2001);
+    let o = start_out(
+        FakeEngine::default().with_flow(flow, 2, Some("Mic")),
+        None,
+        Some(OUT_DOMAIN),
+    )
+    .await;
+    let f = &o.f;
+    let slot = f.node.create_slot().unwrap();
+    f.node.sync_senders();
+    assert!(
+        f.list("senders").await.is_empty(),
+        "not connected: no sender"
+    );
+
+    assert_eq!(f.connect(&slot.key, flow, None).await.0, 200);
+    f.node.sync_senders();
+    let senders = f.list("senders").await;
+    assert_eq!(senders.len(), 1);
+    let s = &senders[0];
+    assert_eq!(s["label"], "Test Recorder Ausgang 1");
+    assert_eq!(s["transport"], "urn:x-nmos:transport:mxl");
+    assert_eq!(s["id"], f.sender_id("out-1").to_string());
+    let flows = f.list("flows").await;
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0]["label"], "Test Recorder Ausgang 1");
+    assert_eq!(flows[0]["media_type"], "audio/float32");
+    assert_eq!(s["flow_id"], flows[0]["id"]);
+    let sources = f.list("sources").await;
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["channels"].as_array().unwrap().len(), 2);
+    assert_eq!(flows[0]["source_id"], sources[0]["id"]);
+
+    let active = f.sender_active("out-1").await;
+    assert_eq!(active["master_enable"], true);
+    assert_eq!(
+        active["transport_params"][0]["mxl_flow_id"],
+        out_flow("in-1", 2).to_string()
+    );
+    assert_eq!(
+        active["transport_params"][0]["mxl_domain_id"],
+        OUT_DOMAIN.to_string()
+    );
+
+    // PATCH thru mirrors into IS-05 (staged and active).
+    f.node.inputs().set_thru(&slot.key, false).unwrap();
+    f.node.sync_senders();
+    assert_eq!(f.sender_active("out-1").await["master_enable"], false);
+    assert_eq!(f.sender_staged("out-1").await["master_enable"], false);
+    assert_eq!(f.list("senders").await.len(), 1, "an off sender stays");
+    f.node.inputs().set_thru(&slot.key, true).unwrap();
+    f.node.sync_senders();
+    assert_eq!(f.sender_active("out-1").await["master_enable"], true);
+}
+
+#[tokio::test]
+async fn is05_sender_activation_switches_thru_both_ways() {
+    let flow = id(2002);
+    let o = start_out(
+        FakeEngine::default().with_flow(flow, 2, None),
+        None,
+        Some(OUT_DOMAIN),
+    )
+    .await;
+    let f = &o.f;
+    let slot = f.node.create_slot().unwrap();
+    f.connect(&slot.key, flow, None).await;
+    f.node.sync_senders();
+
+    let (status, body) = f.sender_enable("out-1", false).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(o.thru.calls(), vec![("in-1".to_string(), false)]);
+    assert!(!f.node.inputs().get(&slot.key).unwrap().thru);
+    assert_eq!(f.sender_active("out-1").await["master_enable"], false);
+
+    // Show mode and recording do not lock it (3.4).
+    f.policy.lock_with(Some(LockReason::Recording));
+    let (status, body) = f
+        .patch_sender(
+            "out-1",
+            json!({"master_enable": true, "activation": {"mode": "activate_immediate"},
+                "transport_params": [{"mxl_domain_id": OUT_DOMAIN.to_string(),
+                    "mxl_flow_id": out_flow("in-1", 2).to_string()}]}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(f.node.inputs().get(&slot.key).unwrap().thru);
+    assert_eq!(f.sender_active("out-1").await["master_enable"], true);
+
+    // Another flow than its own output flow is refused; thru stays.
+    let (status, body) = f
+        .patch_sender(
+            "out-1",
+            json!({"master_enable": false, "activation": {"mode": "activate_immediate"}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = f
+        .patch_sender(
+            "out-1",
+            json!({"master_enable": true, "activation": {"mode": "activate_immediate"},
+                "transport_params": [{"mxl_flow_id": id(9).to_string()}]}),
+        )
+        .await;
+    assert_eq!(status, 500, "{body}");
+    assert!(body["debug"].as_str().unwrap().contains("own output flow"));
+    assert!(!f.node.inputs().get(&slot.key).unwrap().thru);
+    assert_eq!(f.sender_active("out-1").await["master_enable"], false);
+
+    // The engine refusing the switch refuses the activation.
+    *o.thru.fail_with.lock().unwrap() = Some("engine says no".into());
+    let (status, _) = f.sender_enable("out-1", true).await;
+    assert_eq!(status, 500);
+    assert!(!f.node.inputs().get(&slot.key).unwrap().thru);
+}
+
+#[tokio::test]
+async fn a_changed_channel_count_keeps_ids_and_label_and_moves_the_flow() {
+    let (two, four) = (id(2003), id(2004));
+    let o = start_out(
+        FakeEngine::default()
+            .with_flow(two, 2, None)
+            .with_flow(four, 4, None),
+        None,
+        Some(OUT_DOMAIN),
+    )
+    .await;
+    let f = &o.f;
+    let slot = f.node.create_slot().unwrap();
+    f.connect(&slot.key, two, None).await;
+    f.node.sync_senders();
+    let before = (
+        f.list("senders").await[0]["id"].clone(),
+        f.list("flows").await[0]["id"].clone(),
+        f.list("sources").await[0]["id"].clone(),
+    );
+    f.sender_enable("out-1", false).await;
+
+    // A controller has staged a scheduled "on"; the format change keeps `staged` working.
+    f.connect(&slot.key, four, None).await;
+    f.node.sync_senders();
+    let senders = f.list("senders").await;
+    assert_eq!(senders.len(), 1);
+    assert_eq!(
+        (
+            senders[0]["id"].clone(),
+            f.list("flows").await[0]["id"].clone(),
+            f.list("sources").await[0]["id"].clone()
+        ),
+        before
+    );
+    assert_eq!(senders[0]["label"], "Test Recorder Ausgang 1");
+    assert_eq!(
+        f.list("sources").await[0]["channels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let active = f.sender_active("out-1").await;
+    assert_eq!(
+        active["transport_params"][0]["mxl_flow_id"],
+        out_flow("in-1", 4).to_string()
+    );
+    assert_eq!(active["master_enable"], false, "the switch is kept");
+    assert_eq!(
+        f.sender_staged("out-1").await["transport_params"][0]["mxl_flow_id"],
+        out_flow("in-1", 4).to_string()
+    );
+}
+
+#[tokio::test]
+async fn disconnect_delete_and_a_missing_domain_remove_the_senders() {
+    let flow = id(2005);
+    let o = start_out(
+        FakeEngine::default().with_flow(flow, 2, None),
+        None,
+        Some(OUT_DOMAIN),
+    )
+    .await;
+    let f = &o.f;
+    let a = f.node.create_slot().unwrap();
+    let b = f.node.create_slot().unwrap();
+    f.connect(&a.key, flow, None).await;
+    f.connect(&b.key, flow, None).await;
+    f.node.sync_senders();
+    assert_eq!(f.list("senders").await.len(), 2);
+
+    f.disconnect(&a.key).await;
+    f.node.sync_senders();
+    let left = f.list("senders").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["label"], "Test Recorder Ausgang 2");
+    assert_eq!(f.list("flows").await.len(), 1);
+    assert_eq!(f.list("sources").await.len(), 1);
+    // Reconnecting gives the same ids again.
+    f.connect(&a.key, flow, None).await;
+    f.node.sync_senders();
+    assert_eq!(f.list("senders").await.len(), 2);
+    assert!(f
+        .list("senders")
+        .await
+        .iter()
+        .any(|s| s["id"] == f.sender_id("out-1").to_string()));
+
+    // Removing the slot removes its sender at once.
+    f.node.remove_slot(&b.key).unwrap();
+    let left = f.list("senders").await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["id"], f.sender_id("out-1").to_string());
+
+    // The output domain gone: no sender.
+    *o.thru.domain.lock().unwrap() = None;
+    f.node.sync_senders();
+    assert!(f.list("senders").await.is_empty());
+    assert!(f.list("flows").await.is_empty());
+    assert!(f.list("sources").await.is_empty());
+}
+
+#[tokio::test]
+async fn without_an_output_domain_there_are_no_senders() {
+    let flow = id(2006);
+    let o = start_out(FakeEngine::default().with_flow(flow, 2, None), None, None).await;
+    let slot = o.f.node.create_slot().unwrap();
+    o.f.connect(&slot.key, flow, None).await;
+    o.f.node.sync_senders();
+    assert!(o.f.list("senders").await.is_empty());
+}
+
+#[tokio::test]
+async fn the_sync_task_follows_connect_thru_and_disconnect() {
+    let flow = id(2007);
+    let o = start_out(
+        FakeEngine::default().with_flow(flow, 2, None),
+        None,
+        Some(OUT_DOMAIN),
+    )
+    .await;
+    let f = &o.f;
+    let task = f.node.spawn_sender_sync();
+    let slot = f.node.create_slot().unwrap();
+    f.connect(&slot.key, flow, None).await;
+    let node = f.node.node().clone();
+    let count = move || {
+        node.resources()
+            .iter()
+            .filter(|d| d["label"] == "Test Recorder Ausgang 1")
+            .count()
+    };
+    let c = count.clone();
+    wait_for("the sender", move || c() == 3).await;
+    f.node.inputs().set_thru(&slot.key, false).unwrap();
+    let node = f.node.node().clone();
+    wait_for("master_enable off", move || {
+        node.active(mxl_nmos::Role::Sender, "out-1")
+            .is_some_and(|a| !a.master_enable)
+    })
+    .await;
+    f.disconnect(&slot.key).await;
+    wait_for("no sender", move || count() == 0).await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn senders_register_and_withdraw_and_ids_and_state_survive_a_restart() {
+    let flow = id(2008);
+    let (reg, reg_addr) = Registry::start().await;
+    let o = start_out(
+        FakeEngine::default().with_flow(flow, 2, None),
+        Some(reg_addr),
+        Some(OUT_DOMAIN),
+    )
+    .await;
+    let f = &o.f;
+    let slot = f.node.create_slot().unwrap();
+    f.connect(&slot.key, flow, None).await;
+    f.node.sync_senders();
+    let sender_id = f.sender_id("out-1");
+    wait_for("registered", || {
+        reg.posted()
+            .iter()
+            .any(|(t, d)| t == "sender" && d["id"] == sender_id.to_string())
+            && reg.posted().iter().any(|(t, _)| t == "flow")
+            && reg.posted().iter().any(|(t, _)| t == "source")
+    })
+    .await;
+    f.sender_enable("out-1", false).await;
+
+    // The senders are not part of connections.json.
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(f.state_dir.path().join("connections.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["role"] == "receiver" || c["role"] == "Receiver"));
+
+    f.disconnect(&slot.key).await;
+    f.node.sync_senders();
+    wait_for("withdrawn", || {
+        let gone = reg.deleted();
+        gone.iter()
+            .any(|p| p.ends_with(&format!("/senders/{sender_id}")))
+    })
+    .await;
+    assert!(reg
+        .deleted()
+        .iter()
+        .any(|p| p.contains("/flows/") || p.contains("/sources/")));
 }

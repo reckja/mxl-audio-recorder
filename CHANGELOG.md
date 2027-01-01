@@ -15,7 +15,14 @@ versioning follows SemVer.
 - **Pass-through** (3.4): `thru` per input (default on, PATCH, persistent, usable in show mode and
   while recording); an armed, connected input is written to an MXL flow in the own output domain
   (`MXL_OUTPUT_DOMAIN_DIR`) with the same sample indexes, in its own thread (recording untouched);
-  `thruLive` in the input, metrics `mxl_recorder_thru_*`. **No NMOS sender yet** (`TODO_`).
+  `thruLive` in the input, metrics `mxl_recorder_thru_*`.
+- **NMOS sender per connected input** (3.4, proposal, backend only): IS-04 Source, Flow and Sender in the
+  own output domain, label `<NMOS_LABEL> Ausgang N` (new label scheme, `TODO_` to confirm), ids stable
+  from `NMOS_SEED` and `out-<n>`; IS-05 `master_enable` mirrors `thru` in both directions (PATCH `thru`
+  sets `staged`/`active`, activating the sender switches `thru`; only the own output flow is accepted);
+  a changed channel count keeps the ids and updates the source channels and `mxl_flow_id`; the sender
+  is withdrawn on disconnect and on deleting the input; sender states are not saved in
+  `connections.json`.
 
 ### Fixed
 - The libmxl read path named the range `[start, start + count)` by `start`; libmxl names a range by

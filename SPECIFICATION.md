@@ -185,11 +185,41 @@ Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
 - **Latenz (gemessen am Aufbau, nicht an einer Platform-Messung)**: Sicherheitsabstand des
   Lesers (A2: 50 ms) plus Abfrageintervall des Threads (5 ms) plus Blockgrösse (10 ms), also
   grob 65 ms. Eine Messung auf der Plattform: `TODO_`.
-- **Sender (NMOS)**: **nicht umgesetzt** (`TODO_`, IMPLEMENTATION_PLAN.md Milestone 2,
-  "Sender je Spur"). Der Ausgangs-Flow ist in der Ausgangs-Domain vorhanden und in der API
-  sichtbar (`thruLive.domainId`, `thruLive.flowId`), aber es gibt noch keinen IS-04 Source/Flow/
-  Sender und keine IS-05-Steuerung (`master_enable`) dafür. Offen dort: Lebensdauer der
-  Ressourcen bei wechselnder Kanalzahl (Spur ohne feste Breite, 3.6), Sender-Label.
+- **Sender (NMOS, Vorschlag)**: Je **verbundenem** Eingang (Format bekannt) mit konfigurierter
+  Ausgangs-Domain (`MXL_OUTPUT_DOMAIN_DIR`, geladenes libmxl) registriert der Dienst in dieser Domain
+  **Source, Flow und Sender** (IS-04) am selben Device wie die Receiver; ohne Ausgangs-Domain gibt es
+  keine Sender. Eine Spur, die nicht verbunden ist, hat keinen Sender (kein Format).
+  - **Schlüssel und IDs**: Der Schlüssel ist `out-<n>` (`n` = Nummer des Slots `in-<n>`); die IS-04-Ids
+    von Source, Flow und Sender folgen wie die der Receiver aus `NMOS_SEED` und dem Schlüssel und sind
+    über Neustarts stabil. Die **MXL-Flow-Id** im IS-05 (`mxl_flow_id`) ist die des Ausgangs-Flows
+    (UUIDv5 unter der Ausgangs-Domain aus Slot und Kanalzahl, siehe oben); sie darf von der IS-04-Flow-Id
+    abweichen (BCP-007-03, wie beim Audio Mixer). `mxl_domain_id` ist die Id der Ausgangs-Domain.
+  - **Label (Vorschlag, `TODO_` bestätigen)**: `<NMOS_LABEL> Ausgang N` (N wie beim Receiver
+    `<NMOS_LABEL> Eingang N`, die Slot-Nummer); Source, Flow und Sender tragen dasselbe Label. Die
+    Beschreibung nennt die Kanalzahl. Ein Umbenennen der Spur ändert das Label nicht (die Plattform
+    verbindet über Labels). Ein neues Label-Schema ist eine Breaking Change (CHANGELOG).
+  - **Source**: Audio, Kanäle 1 bis N mit dem Label "1" bis "N" (Kanalnamen aus der Flow-Beschreibung:
+    `TODO_`, 3.6); **Flow**: `audio/float32`, 48 kHz, 32 Bit.
+  - **Lebensdauer**: Der Sender entsteht mit der Verbindung (`connected`) und verschwindet (Abmeldung bei
+    der Registry) bei `disconnected`/`pending` und beim Löschen der Spur. Ändert sich die Kanalzahl der
+    Verbindung, bleiben Schlüssel, IS-04-Ids und Label gleich; die Source (Kanäle) und der Sender
+    (neue `mxl_flow_id`) werden aktualisiert. Der alte Ausgangs-Flow endet mit seinem Writer.
+  - **IS-05**: `master_enable` des Senders **spiegelt `thru`**. `PATCH /api/v1/inputs/{id}` mit `thru` setzt
+    `staged` und `active.master_enable` des Senders; eine Aktivierung des Senders (`master_enable` true
+    oder false, sofort oder geplant) schaltet `thru` und damit auch den Schalter in der API, in
+    `inputs.json`, im WebSocket und in den Metriken. Beides ist im Show-Modus und während der
+    Aufnahme erlaubt (keine Sperre, wie der Schalter). Der Sender darf nur auf seinen eigenen
+    Ausgangs-Flow aktiviert werden: eine andere `mxl_domain_id` oder `mxl_flow_id` bei `master_enable`
+    true ist eine Ablehnung (HTTP 500 mit Begründung, `active` bleibt). `master_enable` ist der Schalter,
+    nicht der Zustand des Schreibens: der Flow wird nur bei **scharfer** Spur geschrieben; ein
+    aktiver Sender einer nicht scharfen Spur liefert noch nichts. `TODO_`: ob `master_enable` auch
+    das Scharfsein abbilden soll.
+  - **Persistenz**: Der Zustand steht in `thru` (`inputs.json`); die IS-05-Zustände der Sender werden
+    **nicht** in `connections.json` gespeichert und nach dem Neustart aus `thru` neu gesetzt. Beim
+    Wiederherstellen gespeicherter Verbindungen (`restore`) ändert kein Sender `thru`.
+  - Die Ressourcen der Sender (IS-04) sind in der Registry nur zu sehen, solange der Eingang
+    verbunden ist; ein Controller, der eine Route auf einen nicht verbundenen Eingang plant, findet
+    keinen Sender (404). Auswirkung auf die Plattform: `TODO_`.
 - **Abspielen**: Das Abspielen auf dem Sender gehört zum Player (Milestones 7 bis 9) und gibt
   es noch nicht.
 - **Lesekonvention von libmxl (Korrektur)**: libmxl benennt einen Bereich mit dem Index seines
@@ -999,6 +1029,8 @@ freier Speicher geteilt durch die Datenrate (so lange hätte die Aufnahme ohne R
   false; ältere Dateien ohne das Feld bleiben lesbar). Der Schlüsselzähler wächst nur.
 - `STATE_DIR/inputs.json` enthält je Slot zusätzlich **`thru`** (Durchschleifen, 3.4; Vorgabe
   true; ältere Dateien ohne das Feld gelten als an).
+- `STATE_DIR/connections.json` enthält nur die Receiver (3.6); die Sender des Durchschleifens (3.4) stehen
+  dort nicht.
 - `STATE_DIR/ring.json`: `{version:1, on, by, minutes, gb, protect}` (3.1, Vorschlag), atomar
   geschrieben; fehlt die Datei, gelten die Vorgaben, ist sie ungültig, wird sie beim Start
   gemeldet und es gelten die Vorgaben (die Datei wird erst bei der nächsten Änderung ersetzt).
