@@ -1,5 +1,5 @@
 import { useApp } from './ctx';
-import { useLive } from './backend/live';
+import { liveCmd, useLive } from './backend/live';
 import type { BeTake } from './backend/api';
 import { Btn } from './ui';
 import { getLang, t } from './i18n';
@@ -37,10 +37,11 @@ function LiveTakes({ s, dispatch }: { s: State; dispatch: ReturnType<typeof useA
               <div className="take-row">
                 <div className="stripes"><i style={{ background: '#4f8fd6' }} /></div>
                 <div className="tmain">
-                  <div className="tl1"><b>{tk.name}</b>{running ? <span className="badtag offtl">{t('läuft')}</span> : !tk.complete && <span className="badtag">{t('nicht abgeschlossen')}</span>}<span className="twall">{wall(tk.createdUnix)}</span></div>
+                  <div className="tl1"><b>{tk.name}</b>{running ? <span className="badtag offtl">{t('läuft')}</span> : !tk.complete && <span className="badtag">{t('nicht abgeschlossen')}</span>}{tk.ring && <span className="badtag ringbadge" data-live-take-ring title={t('Ring-Take: wird in Segmenten geschrieben, die ältesten werden gelöscht')}>Ring</span>}<span className="twall">{wall(tk.createdUnix)}</span></div>
                   <div className="tl3" data-live-take-info>{infoLine(tk, d)}</div>
                 </div>
                 <div className="tacts" onClick={(e) => e.stopPropagation()}>
+                  <button className={`mini txt goodbtn ${tk.good ? 'on' : ''}`} data-live-take-good aria-pressed={!!tk.good} disabled={running} title={tk.good ? t('Status „gut“ (schützt Ring-Segmente); Klick nimmt ihn zurück') : t('Als „gut“ markieren (schützt Ring-Segmente)')} onClick={() => void liveCmd.setGood(tk.id, !tk.good)}>{t('gut')}</button>
                   <Btn className="mini txt danger-t" data-live-take-delete locked={s.mode === 'show'} title="Take endgültig löschen" onClick={() => dispatch({ type: 'confirm_open', confirm: { kind: 'delete_live_take', takeId: tk.id } })}>&times;</Btn>
                 </div>
               </div>

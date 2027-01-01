@@ -17,7 +17,8 @@ import { SysStats } from './sysstats';
 import { bindLearnCtx, getLearn, handleKey, installLearnClicks, runAction, stopLearn, useLearn } from './learn';
 import { setLang, t } from './i18n';
 import { isLive, makeLiveDispatch, startLive } from './backend/live';
-import { LiveStatusBar } from './LiveBar';
+import { LiveStatusBar, TokenDialog } from './LiveBar';
+import { LiveRingDialog } from './LiveRing';
 
 /** Anzeige-Verzögerung wirkt: Modus An, oder Automatisch und mindestens ein Kopfhörer (Mithören) aktiv */
 export const delayActive = (s: { settings: { delayMode: string }; listen: Record<string, unknown> }) => s.settings.delayMode === 'on' || (s.settings.delayMode === 'auto' && Object.keys(s.listen).length > 0);
@@ -159,7 +160,8 @@ export default function App() {
         {d === 'shortcuts' && <ShortcutDialog />}
         {d === 'project' && <ProjectDialog />}
         {d === 'csv' && <CsvDialog />}
-        {d === 'ring' && <RingDialog />}
+        {d === 'ring' && (live ? <LiveRingDialog /> : <RingDialog />)}
+        {live && <TokenDialog />}
         {d === 'create_group' && <CreateGroupDialog />}
         {d === 'create_track' && <CreateTrackDialog />}
         {d === 'listen' && <ListenDialog />}

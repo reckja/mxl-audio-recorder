@@ -602,3 +602,7 @@ html[data-theme=light] .meterbox .cliprow i:not(.on) { background: #c4c9d2; }
 .tb.del { font-size: 13px; }
 .livetake .twall { margin-left: auto; }
 .livetake .tl1 { display: flex; gap: 6px; align-items: baseline; }
+.tb.thru.thruerr { background: #5a1a1a; border-color: #d04a4a; color: #ffd0d0; }
+.goodbtn.on { background: #1f5a3a; border-color: #3ab36d; color: #fff; }
+.ringbadge { background: #5a3a0c; color: #ffd08a; }
+.ringstatus { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line, #3a4350); border-radius: 6px; font-size: 12px; display: grid; gap: 3px; }

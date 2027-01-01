@@ -843,7 +843,7 @@ export function reducer(s: State, a: Action): State {
 
 // ---------------------------------------------------------------- Live-Modus (Zustand vom Backend, SPECIFICATION.md 13.2)
 /** Anzeige-relevanter Teil eines Eingangs (Zähler ändern die Spur nicht, nur lastError) */
-const inputSig = (i: BeInput) => JSON.stringify([i.label, i.name, i.nameUser, i.format, i.channels, i.armed, i.armedUnconnected, i.connection, i.live?.lastError ?? null]);
+const inputSig = (i: BeInput) => JSON.stringify([i.label, i.name, i.nameUser, i.format, i.channels, i.armed, i.armedUnconnected, i.connection, i.live?.lastError ?? null, i.thru ?? true, i.thruLive?.active ?? false, i.thruLive?.lastError ?? null]);
 function liveState(s: State, a: Extract<Action, { type: 'live_state' }>): State {
   const byId = new Map(s.tracks.map((t) => [t.id, t]));
   const mapped = a.inputs.map((i) => { const old = byId.get(i.id); return old?.be && inputSig(old.be) === inputSig(i) ? old : trackFromInput(i, old); });

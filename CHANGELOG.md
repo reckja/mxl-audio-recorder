@@ -5,6 +5,18 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (web UI, live mode)
+- Token: a backend protected by `API_TOKEN` (401 `unauthorized`) is asked for once in a dialog (password
+  field); the token lives in `sessionStorage` only, goes out as `Bearer` (REST) and as the
+  `arec.token.<token>` sub-protocol (WebSocket), and is asked for again after the next 401 (also when only the
+  WebSocket is refused). Never logged, shown or put in the URL.
+- Ring recording dialog, status (window, segments, limit, free-space time, `limitExceeded`) and "RING" tag
+  from `GET/PUT /ring` and the WebSocket; locked in show mode and while recording. Take status "good"
+  (`PATCH /takes/{id}`) and a ring mark in the library.
+- Pass-through switch per track (`PATCH /inputs/{id}` with `thru`) and the state of `thruLive`.
+- Monitoring over WebRTC: monitor session, WHEP exchange in the browser, keepalive, retry on 404 and 503,
+  readable errors (`unsupported_format`, `monitor_limit`), downmix note and the mix the backend reports.
+
 ### Added (milestones 12 and 13, backend only)
 - **Ring recording** (SPECIFICATION.md 3.1, proposal): setting `{on, by, minutes, gb, protect}` in
   `STATE_DIR/ring.json`, `GET/PUT /api/v1/ring`; ring takes are written in sample-exact segments,

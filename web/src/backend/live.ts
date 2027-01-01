@@ -1,7 +1,8 @@
 import { useSyncExternalStore, type Dispatch } from 'react';
 import type { Action } from '../store';
-import type { State } from '../types';
-import { api, ApiError, probeBackend, type BeInput, type BeLive, type BeRecording, type BeState, type BeStatus, type BeTake } from './api';
+import { FORMAT_CH, type State } from '../types';
+import { api, ApiError, probeBackend, type BeInput, type BeLive, type BeRecording, type BeRing, type BeRingStatus, type BeState, type BeStatus, type BeTake, type BeThruLive } from './api';
+import { closeMonitor, setMonitor, type MonSel } from './monitor';
 import { errMsg, SOON_TOAST } from './messages';
 import { openWs, type WsStatus } from './ws';
 
@@ -10,9 +11,9 @@ import { openWs, type WsStatus } from './ws';
 
 export interface LiveSnap {
   conn: WsStatus; version: string | null; engine: BeState['engine'] | null; status: BeStatus | null;
-  takes: BeTake[]; takesLoaded: boolean; gapEvents: number; gapFrames: number; lives: Record<string, BeLive | null>;
+  takes: BeTake[]; takesLoaded: boolean; gapEvents: number; gapFrames: number; lives: Record<string, BeLive | null>; ring: BeRing | null;
 }
-let snap: LiveSnap = { conn: 'connecting', version: null, engine: null, status: null, takes: [], takesLoaded: false, gapEvents: 0, gapFrames: 0, lives: {} };
+let snap: LiveSnap = { conn: 'connecting', version: null, engine: null, status: null, takes: [], takesLoaded: false, gapEvents: 0, gapFrames: 0, lives: {}, ring: null };
 const subs = new Set<() => void>();
 const set = (p: Partial<LiveSnap>) => { snap = { ...snap, ...p }; subs.forEach((f) => f()); };
 export const useLive = (): LiveSnap => useSyncExternalStore((l) => { subs.add(l); return () => { subs.delete(l); }; }, () => snap);
@@ -24,7 +25,7 @@ export const isLive = () => liveOn;
 export async function detectLive(): Promise<boolean> {
   if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('demo')) return false;
   const r = await probeBackend();
-  if (r) { liveOn = true; snap = { ...snap, version: r.version }; }
+  if (r) { liveOn = true; snap = { ...snap, version: r.version || null }; }
   return liveOn;
 }
 
@@ -60,8 +61,15 @@ function applyState(st: BeState) {
   if (st.recording) { const fr = Math.max(0, ...inputs.map((i) => i.live?.recordedFrames ?? 0)); if (fr > 0) { recBase = fr / SR; recBaseAt = performance.now(); } }
   firstState = true;
   set({ version: st.version, engine: st.engine, status: st.status, lives: lives(), ...sumGaps() });
+  if (st.ring) setRing(st.ring);
   push();
 }
+/** Einstellung der Ringaufnahme: Anzeige im Dialog kommt aus den Einstellungen der Oberfläche, der Wert gehört dem Backend */
+function setRing(r: BeRing) {
+  set({ ring: r });
+  rawDispatch?.({ type: 'set_settings', patch: { ring: r.config, bitDepth: 32 } });
+}
+function mergeRingStatus(st: BeRingStatus) { if (snap.ring) set({ ring: { ...snap.ring, status: st } }); }
 function upsert(i: BeInput) {
   const k = inputs.findIndex((x) => x.id === i.id);
   if (k >= 0) inputs = inputs.map((x) => (x.id === i.id ? i : x)); else inputs = [...inputs, i].sort(byNumber);
@@ -89,15 +97,23 @@ function onMessage(m: { type: string; [k: string]: unknown }) {
       push(); break;
     }
     case 'mode': mode = m.mode as 'edit' | 'show'; push(); break;
+    case 'ring': if (m.ring) setRing(m.ring as BeRing); break;
     case 'meters': {
       const now = performance.now(); const ins = (m.inputs ?? {}) as Record<string, { peakDb: number[]; rmsDb: number[] }>;
       for (const [id, v] of Object.entries(ins)) liveMeters.set(id, { peak: v.peakDb ?? [], rms: v.rmsDb ?? [], at: now });
       break;
     }
     case 'status': {
-      const ins = (m.inputs ?? {}) as Record<string, { live: BeLive }>;
+      const ins = (m.inputs ?? {}) as Record<string, { live: BeLive; thruLive?: BeThruLive | null }>;
       let structural = false;
-      inputs = inputs.map((i) => { const l = ins[i.id]?.live; if (!l) return i; if (lastErr(l) !== lastErr(i.live)) structural = true; return { ...i, live: l }; });
+      inputs = inputs.map((i) => {
+        const l = ins[i.id]?.live; if (!l) return i;
+        if (lastErr(l) !== lastErr(i.live)) structural = true;
+        const tl = ins[i.id].thruLive; const tlNew = tl === undefined ? i.thruLive : tl;
+        if ((tlNew?.active ?? false) !== (i.thruLive?.active ?? false) || (tlNew?.lastError ?? null) !== (i.thruLive?.lastError ?? null)) structural = true;
+        return { ...i, live: l, thruLive: tlNew };
+      });
+      if (m.ring) mergeRingStatus(m.ring as BeRingStatus);
       if (rec) { const fr = Math.max(0, ...Object.values(ins).map((v) => v.live?.recordedFrames ?? 0)); if (fr > 0) { recBase = fr / SR; recBaseAt = performance.now(); } }
       set({ status: m.status as BeStatus, lives: lives(), ...sumGaps() });
       if (structural || rec) push();
@@ -110,12 +126,18 @@ function onMessage(m: { type: string; [k: string]: unknown }) {
 export function startLive(raw: Dispatch<Action>): () => void {
   rawDispatch = raw;
   let stopped = false;
-  api.state().then((st) => { if (!stopped) { applyState(st); void refreshTakes(); } }).catch(() => { /* der WebSocket liefert den Zustand nach dem Aufbau */ });
-  const close = openWs({
-    onMessage,
-    onStatus: (s) => { set({ conn: s }); if (s !== 'connected') liveMeters.clear(); },
+  let close: () => void = () => {}; let checking = false;
+  // Erst der Zustand (ein 401 fragt hier nach dem Token), dann der WebSocket mit dem Token als Unterprotokoll
+  void api.state().then((st) => { if (!stopped) { applyState(st); void refreshTakes(); } }).catch(() => { /* der WebSocket liefert den Zustand nach dem Aufbau */ }).then(() => {
+    if (stopped) return;
+    close = openWs({
+      onMessage,
+      onStatus: (s) => { set({ conn: s }); if (s !== 'connected') liveMeters.clear(); },
+      // Der Browser meldet bei 401 nur "geschlossen": mit einer REST-Anfrage prüfen, ob das Token fehlt oder abgelehnt wurde
+      onRejected: () => { if (checking) return; checking = true; void api.state().catch(() => {}).finally(() => { checking = false; }); },
+    });
   });
-  return () => { stopped = true; close(); rawDispatch = null; };
+  return () => { stopped = true; close(); closeMonitor(); rawDispatch = null; };
 }
 
 // ---------------------------------------------------------------- Befehle (Oberfläche -> Backend)
@@ -133,8 +155,34 @@ export const liveCmd = {
   setMode: (m: 'edit' | 'show') => cmd(async () => { mode = (await api.setMode(m)).mode; push(); }),
   record: () => cmd(async () => { const r = await api.record(); setRec(r.recording); push(); }),
   stop: () => cmd(async () => { const r = await api.stop(); setRec(null); addTake(r.take); push(); void refreshTakes(); }),
+  setThru: (id: string, thru: boolean) => cmd(async () => { upsert(await api.patchInput(id, { thru })); push(); }),
+  putRing: (patch: Partial<BeRing['config']>) => cmd(async () => {
+    try { setRing(await api.putRing(patch)); } catch (e) { try { setRing(await api.ring()); } catch { /* */ } throw e; } // abgelehnt: die Anzeige zeigt wieder den Stand des Backends
+  }),
+  setGood: (id: string, good: boolean) => cmd(async () => { addTake(await api.patchTake(id, { good })); }),
   deleteTake: (id: string) => cmd(async () => { await api.deleteTake(id); set({ takes: snap.takes.filter((t) => t.id !== id) }); }),
 };
+
+// ---------------------------------------------------------------- Mithören
+let goodListen: State['listen'] = {};
+/** Kanalwahl der Oberfläche als Auswahl des Backends: sind alle Kanäle einer Spur gewählt, ein Eintrag für den Block, sonst je Kanal (1-basiert) */
+export function selectOf(s: State, listen: State['listen']): MonSel[] {
+  const by = new Map<string, Set<number>>();
+  for (const k of Object.keys(listen)) { const [tid, ch] = k.split('~'); if (!by.has(tid)) by.set(tid, new Set()); by.get(tid)!.add(Number(ch)); }
+  const out: MonSel[] = [];
+  for (const tr of s.tracks) {
+    const chs = by.get(tr.id); if (!chs) continue;
+    const n = FORMAT_CH[tr.format].length;
+    if (chs.size >= n) out.push({ input: tr.id }); else for (const c of [...chs].sort((x, y) => x - y)) out.push({ input: tr.id, channel: c + 1 });
+  }
+  return out;
+}
+function applyListen(raw: Dispatch<Action>, s: State, listen: State['listen']) {
+  setMonitor(selectOf(s, listen), {
+    ok: () => { goodListen = listen; },
+    fail: (e) => { raw({ type: 'set', patch: { listen: goodListen } }); toast(errMsg(e)); },
+  });
+}
 
 // ---------------------------------------------------------------- Abfangen der Aktionen
 /** Aktionen, die im Live-Modus rein lokal (Ansicht, Auswahl) bleiben */
@@ -165,6 +213,7 @@ export function makeLiveDispatch(raw: Dispatch<Action>, get: () => State): Dispa
           if (s.recording) { raw(a); return; }
           const tr = s.tracks.find((t) => t.id === a.id); if (tr) void liveCmd.setArmed(a.id, !tr.armed); return;
         }
+        if (a.flag === 'thru') { const tr = s.tracks.find((t) => t.id === a.id); if (tr) void liveCmd.setThru(a.id, !tr.thru); return; }
         soon(); return;
       case 'update_track': {
         const { name, ...rest } = a.patch;
@@ -173,6 +222,12 @@ export function makeLiveDispatch(raw: Dispatch<Action>, get: () => State): Dispa
         if (typeof name === 'string') void liveCmd.rename(a.id, name);
         if (other.length) raw({ ...a, patch: rest });
         return;
+      }
+      case 'set_ring': void liveCmd.putRing(a.patch); return;
+      case 'listen_toggle': {
+        const on = a.keys.every((k) => k in s.listen); const listen = { ...s.listen };
+        for (const k of a.keys) { if (on) delete listen[k]; else if (!(k in listen)) listen[k] = { lvl: 0, pan: 0 }; }
+        raw({ type: 'set', patch: { listen } }); applyListen(raw, s, listen); return;
       }
       case 'update_group': if (Object.keys(a.patch).every((k) => k === 'color')) raw(a); else soon(); return;
       default: soon();

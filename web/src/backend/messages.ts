@@ -16,6 +16,9 @@ const BY_CODE: Record<string, string> = {
   not_found: 'Nicht gefunden (wurde es schon gelöscht?)',
   internal: 'Interner Fehler im Backend',
   network: 'Backend nicht erreichbar',
+  unauthorized: 'Token fehlt oder wurde abgelehnt',
+  unsupported_format: 'Dieses Format lässt sich nur kanalweise mithören: die Kanäle einzeln wählen',
+  monitor_limit: 'Zu viele Hörsitzungen: erst eine andere beenden',
 };
 export const SOON_MSG = 'folgt in einer späteren Version';
 export const SOON_TOAST = 'Noch nicht am Backend: folgt in einer späteren Version';

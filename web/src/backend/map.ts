@@ -29,8 +29,8 @@ export function formatOf(i: Pick<BeInput, 'format' | 'channels'>): Format {
 export function trackFromInput(i: BeInput, old?: Track): Track {
   const live = i.connection.state !== 'disconnected';
   return {
-    thru: false, mute: false, solo: false, monitor: false, expanded: false, folded: false, kind: 'music', ...old,
-    id: i.id, name: i.name ?? i.label, format: formatOf(i), groupId: LIVE_GROUP_ID, armed: i.armed, input: i.label,
+    mute: false, solo: false, monitor: false, expanded: false, folded: false, kind: 'music', ...old,
+    thru: i.thru ?? true, id: i.id, name: i.name ?? i.label, format: formatOf(i), groupId: LIVE_GROUP_ID, armed: i.armed, input: i.label,
     nameUser: i.nameUser, nmos: i.nmosId, be: i,
     conn: live ? { id: i.connection.flowId ?? i.connection.senderId ?? i.id, name: i.name ?? i.label, ch: i.channels, silent: i.connection.state === 'no_signal' } : null,
   };

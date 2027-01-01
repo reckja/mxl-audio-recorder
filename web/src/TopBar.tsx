@@ -120,7 +120,7 @@ export function TopBar() {
               <input type="checkbox" disabled={live} checked={s.settings.autoTake} onChange={(e) => { if (show) { dispatch({ type: 'toast', msg: LOCK_MSG }); return; } dispatch({ type: 'set_settings', patch: { autoTake: e.target.checked } }); }} />
               {t('Bei neuer Aufnahme automatisch Take anlegen')}
             </label>
-            <Btn soon={live} className={`mi ${show ? 'locked' : ''}`} role="menuitem" data-menu="ring" title={show ? LOCK_MSG : undefined} onClick={() => open('ring')}>{t('Ringaufnahme…')} <span className="mval">{s.settings.ring.on ? t('ein') : t('aus')}</span></Btn>
+            <Btn className={`mi ${show ? 'locked' : ''}`} role="menuitem" data-menu="ring" title={show ? LOCK_MSG : undefined} onClick={() => open('ring')}>{t('Ringaufnahme…')} <span className="mval">{s.settings.ring.on ? t('ein') : t('aus')}</span></Btn>
             <div className="msep" />
             <div className="mi static"><b>{t('Ansicht')}</b></div>
             <label className="mi sel2">
