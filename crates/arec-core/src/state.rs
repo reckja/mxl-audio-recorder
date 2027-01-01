@@ -70,6 +70,13 @@ pub struct SavedSlot {
     /// Armed for recording (SPECIFICATION.md 12.5); older files have no such field.
     #[serde(default)]
     pub armed: bool,
+    /// Pass-through switch (SPECIFICATION.md 3.4); on unless the file says otherwise.
+    #[serde(default = "default_true")]
+    pub thru: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// The content of `inputs.json`.
@@ -161,6 +168,7 @@ mod tests {
                 name: Some("Kick".into()),
                 name_user_set: true,
                 armed: true,
+                thru: false,
             }],
         };
         save_inputs(&path, &saved).unwrap();

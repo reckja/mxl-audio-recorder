@@ -489,3 +489,380 @@ fn an_unavailable_factory_gives_a_clear_reason() {
         Err(Error::NothingArmed)
     );
 }
+
+// ---- ring recording (SPECIFICATION.md 3.1) ---------------------------------------------
+
+fn ring_spec(limit: Limit, protect: bool, seg: u64) -> RingSpec {
+    RingSpec {
+        limit,
+        protect,
+        segment_frames: Some(seg),
+    }
+}
+
+fn manifest(r: &Rig, id: &str) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(r.take_dir(id).join("take.json")).unwrap()).unwrap()
+}
+
+/// Files of the channel of a slot in the take directory, by start index.
+fn parts(r: &Rig, id: &str) -> Vec<(u64, std::path::PathBuf)> {
+    let mut v: Vec<(u64, std::path::PathBuf)> = std::fs::read_dir(r.take_dir(id))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "wav"))
+        .map(|p| (bext_time_reference(&p), p))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn ring_segments_join_without_a_missing_or_doubled_sample() {
+    let r = rig();
+    let (_, f) = r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    r.engine
+        .start_take_with(
+            TakeId::new("ring").unwrap(),
+            "Ring",
+            Some(ring_spec(Limit::Frames(10_000_000), true, 12_000)),
+        )
+        .unwrap();
+    sleep(1600);
+    let s = r.engine.stop_take().unwrap();
+    let files = parts(&r, "ring");
+    assert!(files.len() >= 4, "{} parts", files.len());
+    // Every part but the last is exactly one segment long and starts on the grid.
+    let mut next = s.start_index;
+    let mut all = Vec::new();
+    for (i, (start, p)) in files.iter().enumerate() {
+        assert_eq!(*start, next, "part {i} starts where the previous ended");
+        let data = read_wav(p);
+        if i + 1 < files.len() {
+            assert_eq!(data.len(), 12_000, "part {i}");
+        }
+        next += data.len() as u64;
+        all.extend(data);
+    }
+    for (k, v) in all.iter().enumerate() {
+        assert_eq!(*v, f.sample(0, s.start_index + k as u64), "sample {k}");
+    }
+    let m = manifest(&r, "ring");
+    assert_eq!(m["ring"], true);
+    assert_eq!(m["segment_frames"], 12_000);
+    assert_eq!(m["files"].as_array().unwrap().len(), files.len());
+}
+
+#[test]
+fn a_time_limit_deletes_the_oldest_whole_segments() {
+    let r = rig();
+    let (_, f) = r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    r.engine
+        .start_take_with(
+            TakeId::new("ring").unwrap(),
+            "Ring",
+            Some(ring_spec(Limit::Frames(36_000), true, 12_000)),
+        )
+        .unwrap();
+    sleep(2400);
+    let live = r.engine.ring_status();
+    assert!(live.active);
+    assert!(live.window_frames <= 36_000, "{live:?}");
+    assert!(live.pruned_segments >= 2, "{live:?}");
+    let s = r.engine.stop_take().unwrap();
+    let files = parts(&r, "ring");
+    // The window never exceeds the limit and the first segments are gone.
+    let total: u64 = files.iter().map(|(_, p)| read_wav(p).len() as u64).sum();
+    assert!(total <= 36_000, "{total}");
+    assert!(
+        total >= 24_000,
+        "the window keeps at least limit minus a segment: {total}"
+    );
+    assert!(files[0].0 > s.start_index);
+    assert_eq!((files[0].0 - s.start_index) % 12_000, 0);
+    // What is left is intact and contiguous.
+    let mut next = files[0].0;
+    for (start, p) in &files {
+        assert_eq!(*start, next);
+        for (k, v) in read_wav(p).iter().enumerate() {
+            assert_eq!(*v, f.sample(0, start + k as u64));
+        }
+        next += read_wav(p).len() as u64;
+    }
+    // The manifest lists only what is on disk.
+    let m = manifest(&r, "ring");
+    assert_eq!(m["complete"], true);
+    assert_eq!(m["files"].as_array().unwrap().len(), files.len());
+    assert!(!r.take_dir("ring").join("a_01.wav").exists());
+    assert!(!r.engine.ring_status().active);
+}
+
+#[test]
+fn a_size_limit_counts_the_bytes_of_the_files() {
+    let r = rig();
+    r.attach("a", 2);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    // 2 channels x 12000 frames x 4 bytes = 96000 bytes of samples per segment.
+    r.engine
+        .start_take_with(
+            TakeId::new("ring").unwrap(),
+            "Ring",
+            Some(ring_spec(Limit::Bytes(320_000), true, 12_000)),
+        )
+        .unwrap();
+    sleep(2400);
+    r.engine.stop_take().unwrap();
+    let bytes: u64 = parts(&r, "ring")
+        .iter()
+        .map(|(_, p)| std::fs::metadata(p).unwrap().len())
+        .sum();
+    assert!(bytes <= 320_000, "{bytes}");
+    assert!(r.engine.ring_status().pruned_segments >= 1);
+}
+
+#[test]
+fn a_take_that_is_not_a_ring_take_is_never_touched() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    r.engine
+        .start_take(TakeId::new("plain").unwrap(), "P")
+        .unwrap();
+    sleep(600);
+    r.engine.stop_take().unwrap();
+    let before = parts(&r, "plain").len();
+    r.engine
+        .start_take_with(
+            TakeId::new("ring").unwrap(),
+            "Ring",
+            Some(ring_spec(Limit::Frames(12_000), false, 6_000)),
+        )
+        .unwrap();
+    sleep(1200);
+    r.engine.stop_take().unwrap();
+    assert_eq!(parts(&r, "plain").len(), before);
+    assert_eq!(manifest(&r, "plain")["complete"], true);
+}
+
+#[test]
+fn an_older_ring_take_goes_first_and_disappears_with_its_last_segment() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    let spec = ring_spec(Limit::Frames(24_000), false, 6_000);
+    r.engine
+        .start_take_with(TakeId::new("old").unwrap(), "Old", Some(spec))
+        .unwrap();
+    sleep(500);
+    r.engine.stop_take().unwrap();
+    assert!(r.take_dir("old").exists());
+    r.engine
+        .start_take_with(TakeId::new("new").unwrap(), "New", Some(spec))
+        .unwrap();
+    sleep(1800);
+    let live = r.engine.ring_status();
+    r.engine.stop_take().unwrap();
+    assert!(!r.take_dir("old").exists(), "the older take made room");
+    assert!(live.pruned_takes >= 1, "{live:?}");
+    // The new take is intact and the library holds nothing else.
+    assert_eq!(manifest(&r, "new")["complete"], true);
+}
+
+#[test]
+fn protected_takes_keep_their_segments_and_the_running_take_cuts_itself() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    let spec = ring_spec(Limit::Frames(24_000), true, 6_000);
+    r.engine
+        .start_take_with(TakeId::new("good").unwrap(), "Good", Some(spec))
+        .unwrap();
+    sleep(500);
+    r.engine.stop_take().unwrap();
+    let kept = parts(&r, "good").len();
+    // The take is marked good (5.1), as the API does it.
+    window::update_manifest(&r.take_dir("good"), |m| m["good"] = true.into()).unwrap();
+    r.engine
+        .start_take_with(TakeId::new("new").unwrap(), "New", Some(spec))
+        .unwrap();
+    sleep(1800);
+    r.engine.stop_take().unwrap();
+    assert_eq!(parts(&r, "good").len(), kept, "protected segments stay");
+    assert!(!parts(&r, "new").is_empty());
+    // Without protection the same take would have gone: the switch is the only difference.
+    window::update_manifest(&r.take_dir("good"), |m| m["good"] = true.into()).unwrap();
+    let spec = ring_spec(Limit::Frames(24_000), false, 6_000);
+    r.engine
+        .start_take_with(TakeId::new("newer").unwrap(), "Newer", Some(spec))
+        .unwrap();
+    sleep(1800);
+    r.engine.stop_take().unwrap();
+    assert!(!r.take_dir("good").exists());
+}
+
+#[test]
+fn ring_changes_are_counted_for_the_sampler() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(150);
+    let before = r.engine.ring_changes();
+    r.engine
+        .start_take_with(
+            TakeId::new("ring").unwrap(),
+            "Ring",
+            Some(ring_spec(Limit::Frames(10_000_000), true, 6_000)),
+        )
+        .unwrap();
+    sleep(700);
+    r.engine.stop_take().unwrap();
+    assert!(r.engine.ring_changes() >= before + 3);
+}
+
+// ---- pass-through (SPECIFICATION.md 3.4) ---------------------------------------------------
+
+fn thru_rig() -> (Rig, Arc<testing::FakeSinks>) {
+    let r = rig();
+    let sinks = Arc::new(testing::FakeSinks::default());
+    r.engine.set_sink_factory(Some(sinks.clone()));
+    (r, sinks)
+}
+
+/// The frames the output got for `channel` as runs `(first index, samples)`: a new run
+/// starts where the output was off in between. Inside a run nothing is missing or doubled.
+fn runs(sinks: &testing::FakeSinks, slot: &str, channel: usize) -> Vec<(u64, Vec<f32>)> {
+    let g = sinks.captured.lock().unwrap();
+    let mut out: Vec<(u64, Vec<f32>)> = Vec::new();
+    for (idx, ch, data) in g.get(slot).map(|c| c.writes.as_slice()).unwrap_or(&[]) {
+        if *ch != channel {
+            continue;
+        }
+        match out.last_mut() {
+            Some((first, v)) if *first + v.len() as u64 == *idx => v.extend_from_slice(data),
+            _ => out.push((*idx, data.clone())),
+        }
+    }
+    out
+}
+
+fn total(sinks: &testing::FakeSinks, slot: &str) -> usize {
+    runs(sinks, slot, 0).iter().map(|(_, v)| v.len()).sum()
+}
+
+#[test]
+fn an_armed_input_is_passed_through_sample_exactly_and_the_switch_defaults_to_on() {
+    let (r, sinks) = thru_rig();
+    let (_, f) = r.attach("a", 2);
+    assert!(r.engine.status().slots[0].thru, "on by default");
+    // Not armed: the sender stays quiet.
+    sleep(300);
+    assert_eq!(total(&sinks, "a"), 0);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(600);
+    let st = r.engine.status();
+    assert!(st.slots[0].thru_active, "{st:?}");
+    assert_eq!(
+        st.slots[0].thru_flow,
+        Some((uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)))
+    );
+    for ch in 0..2 {
+        let mut r = runs(&sinks, "a", ch);
+        assert_eq!(r.len(), 1, "one contiguous run");
+        let (first, data) = r.remove(0);
+        assert!(data.len() > 10_000, "{}", data.len());
+        for (k, v) in data.iter().enumerate() {
+            assert_eq!(*v, f.sample(ch, first + k as u64), "channel {ch} frame {k}");
+        }
+    }
+    assert!(st.slots[0].thru_frames > 10_000);
+    assert_eq!(st.slots[0].thru_errors, 0);
+    // Disarmed: it stops.
+    r.engine.set_armed("a", false).unwrap();
+    sleep(100);
+    let n = total(&sinks, "a");
+    sleep(300);
+    assert_eq!(total(&sinks, "a"), n);
+    assert!(!r.engine.status().slots[0].thru_active);
+}
+
+#[test]
+fn the_switch_stops_and_restarts_the_output_without_touching_the_recording() {
+    let (r, sinks) = thru_rig();
+    let (_, f) = r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(200);
+    r.engine.start_take(TakeId::new("t").unwrap(), "T").unwrap();
+    sleep(400);
+    r.engine.set_thru("a", false).unwrap();
+    sleep(100);
+    let n = total(&sinks, "a");
+    assert!(n > 5_000);
+    sleep(400);
+    assert_eq!(total(&sinks, "a"), n, "off means silent");
+    r.engine.set_thru("a", true).unwrap();
+    sleep(500);
+    let s = r.engine.stop_take().unwrap();
+    assert!(total(&sinks, "a") > n);
+    // After the switch the output starts again at the live head and is still exact.
+    let rs = runs(&sinks, "a", 0);
+    assert_eq!(rs.len(), 2);
+    for (first, data) in &rs {
+        for (k, v) in data.iter().enumerate() {
+            assert_eq!(*v, f.sample(0, first + k as u64));
+        }
+    }
+    // The take has every sample of the whole time, also while the output was off.
+    let data = read_wav(&r.take_dir("t").join("a_01.wav"));
+    assert!(data.len() > 48_000 / 2);
+    for (k, v) in data.iter().enumerate() {
+        assert_eq!(*v, f.sample(0, s.start_index + k as u64), "frame {k}");
+    }
+    let st = r.engine.status();
+    assert_eq!(st.slots[0].overrun_frames, 0);
+    assert_eq!(st.slots[0].gap_frames, 0);
+}
+
+#[test]
+fn without_an_output_the_reason_is_in_the_status_and_recording_goes_on() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(200);
+    let st = r.engine.status();
+    assert!(!st.slots[0].thru_active);
+    assert_eq!(
+        st.slots[0].thru_error.as_deref(),
+        Some("no output domain is configured")
+    );
+    r.engine.start_take(TakeId::new("t").unwrap(), "T").unwrap();
+    sleep(300);
+    assert!(r.engine.stop_take().unwrap().files[0].frames > 5_000);
+}
+
+#[test]
+fn a_failing_output_is_retried_and_reported() {
+    let (r, sinks) = thru_rig();
+    sinks.fail_open.store(true, Ordering::Relaxed);
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(300);
+    let st = r.engine.status();
+    assert!(st.slots[0].thru_errors >= 1);
+    assert!(st.slots[0]
+        .thru_error
+        .as_deref()
+        .unwrap()
+        .contains("read-only"));
+    sinks.fail_open.store(false, Ordering::Relaxed);
+    sleep(1600);
+    assert!(r.engine.status().slots[0].thru_active);
+    assert!(r.engine.status().slots[0].thru_error.is_none());
+}

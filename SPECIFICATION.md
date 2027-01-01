@@ -91,7 +91,49 @@ Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
   vorhanden ist.
 - Die Statusleiste zeigt grob, wie lange die Aufnahme noch Platz hat (freier Speicher
   geteilt durch die Datenrate der scharfen Kanäle).
-- Metriken zur Ringaufnahme: TODO_ (Namen nicht festgelegt).
+- Metriken zur Ringaufnahme: Vorschlag in 12.1 (Namen noch nicht bestätigt).
+
+**Umsetzung im Backend (Vorschlag, Milestone 12; Verhalten wie im Prototyp `web/`)**
+
+- **Einstellung** `{on, by, minutes, gb, protect}` wie im Prototyp: `on` (Standard false),
+  `by` = `time` oder `size` (Standard `time`), `minutes` (Standard 240, 1 bis 525600), `gb`
+  (Standard 100, 1 bis 1000000; 1 GB = 10^9 Byte), `protect` (Standard true). Sie ist
+  persistent (`STATE_DIR/ring.json`, 12.5) und per API änderbar (12.2, `GET/PUT /api/v1/ring`).
+  Die Einstellung wird beim **Start eines Takes** gelesen; sie lässt sich während der Aufnahme
+  nicht ändern (409 `recording`) und im Show-Modus nicht (409 `show_mode`).
+- **Ring-Take**: Ist `on` beim Start eines Takes gesetzt, ist der Take ein Ring-Take
+  (`ring: true` in `take.json`). Er nimmt wie jeder Take auf (eine Mono-Datei je Kanal,
+  A1 bis A4), aber in **Segmenten**: Segmentgrenzen liegen auf dem Sample-Index
+  `Startindex + k * Segmentlänge`. An einer Grenze schliesst der Writer die Dateien und
+  öffnet die nächsten Teile (`_p<N>`) **am nächsten Sample** (kein Sample fehlt, keines
+  doppelt; dieselbe Fortsetzung wie bei der 4-GiB-Grenze). Ein Segment sind alle Dateien mit
+  gleichem `k` (auch die Teile, die eine später scharf geschaltete Spur erst mitten im
+  Take beginnt).
+- **Segmentlänge**: `min(600 s, max(5 s, Limit/3))` (wie im Prototyp; bei einem Speicherlimit
+  wird die Zeit aus den beim Start scharfen Kanälen berechnet) und nie länger als das Limit.
+- **Fenster und Löschen**: Das Fenster umfasst alle Segmente aller Ring-Takes in der
+  Bibliothek (`ring: true`, vollständig) und die des laufenden Takes. Beim Öffnen eines neuen
+  Segments wird das **älteste ganze, geschlossene Segment** gelöscht, solange Fenster plus
+  die volle Länge des neuen Segments das Limit überschreiten (Zeit: Frames der Segmente;
+  Speicher: Bytes der Dateien). So liegt das Fenster immer zwischen Limit minus Segment und
+  Limit. Das laufende Segment wird nie gelöscht. Ein Ring-Take ohne Segmente wird aus der
+  Bibliothek entfernt. Nicht-Ring-Takes zählen nie zum Fenster und werden nie gelöscht.
+- **Schutz**: Bei `protect` werden Segmente von Takes mit `good: true` nicht gelöscht
+  (Take-Status "gut", 5.1; bis Milestone 5 gibt es dafür `PATCH /api/v1/takes/{id}`,
+  Vorschlag, 12.2). Die Segmente zählen weiter zum Fenster. Gibt es nichts Löschbares ausser
+  dem laufenden Take, löscht dieser seine eigenen ältesten Segmente; bleibt auch davon
+  nichts, wird das Limit überschritten und der Status meldet `limitExceeded`. Ohne `protect`
+  wird strikt das älteste Segment gelöscht. Schutz einzelner Segmente durch Marker oder
+  Auswahl, und gemischte Takes (5.1): `TODO_` (Marker gibt es erst ab Milestone 5).
+- **Anzeige**: `GET /api/v1/ring` (12.2) und WebSocket (12.3) nennen Fenster (Dauer, Bytes,
+  Segmente), Limit, Gegenwerte (bei Zeit die Bytes, bei Speicher die Dauer, aus der Datenrate
+  der scharfen, verbundenen Kanäle, float32, 48 kHz) und die Zeit, die auf dem freien Speicher
+  noch Platz hat.
+- **Neustart**: Nach einem Absturz bleibt ein Ring-Take ohne Abschluss zurück. Beim Start
+  wird die Bibliothek durchsucht: Von einem unvollständigen Ring-Take werden die Dateien
+  (Dateiköpfe gelten bis zum letzten Flush) in `take.json` eingetragen und der Take wird als
+  vollständig (`recovered: true`) geführt. So zählen seine Segmente wieder zum Fenster. Andere
+  unvollständige Takes werden nicht angefasst (`TODO_`, 12.2 `take`).
 
 ### 3.2 Start und Stop per Taste
 
@@ -116,6 +158,43 @@ Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
 - Der Prototyp in `web/` zeigt nur Schalter und Anzeige, kein Audio.
 - Offen: zusätzliche Latenz des Durchschleifens und Verhalten beim Umschalten während
   der Aufnahme (TODO_).
+
+**Umsetzung im Backend (Vorschlag, Milestone 13; Stand dieses Schritts)**
+
+- **Schalter**: `thru` je Eingang (Standard `true`), persistent in `STATE_DIR/inputs.json`
+  (12.5), per `PATCH /api/v1/inputs/{id}` mit `{thru}` (12.2). Der Schalter ist im Show-Modus
+  und während der Aufnahme bedienbar und ändert nichts an der Aufnahme (beim Umschalten während
+  eines Takes bleibt die Datei lückenlos; beantwortet die offene Frage "Umschalten während der
+  Aufnahme").
+- **Wirkung**: Ein Eingang wird durchgeschleift, solange er **scharf und verbunden** ist und
+  `thru` gilt. Der Ausgang ist ein **MXL-Flow** in der eigenen Ausgangs-Domain
+  (`MXL_OUTPUT_DOMAIN_DIR`, optional `MXL_OUTPUT_DOMAIN_ID`, 11): gleiche Kanalzahl, float32,
+  48 kHz, **derselbe Sample-Index** wie der Eingang (kein Versatz der Zeitachse, nur die Latenz
+  unten). Ohne `MXL_OUTPUT_DOMAIN_DIR` gibt es keinen Ausgang; der Status nennt den Grund
+  (`thruLive.lastError`), die Aufnahme läuft unverändert. Die Domain wird angelegt, wenn
+  `domain_def.json` fehlt, und nie überschrieben (V2); ein anderer Id in der vorhandenen Datei
+  ist ein Fehler. Flow-Id: UUIDv5 unter der Domain-Id aus Spur und Kanalzahl (stabil über
+  Neustarts; eine andere Kanalzahl ist ein anderer Flow).
+- **Aufbau**: Ein eigener Thread je verbundenem Eingang liest denselben Ringpuffer wie der
+  Writer-Thread und schreibt in den Ausgangs-Flow. Der Lese-Thread (Audio-Thread) tut dafür
+  nichts; er bleibt ohne Allokation, Sperre und Logging. Ein Rückstand des Threads kostet nur
+  Ausgangs-Samples, nie Aufnahme. Beim Ausschalten oder Entschärfen endet das Schreiben; beim
+  Einschalten beginnt es am aktuellen Kopf des Rings.
+- **Latenz (gemessen am Aufbau, nicht an einer Platform-Messung)**: Sicherheitsabstand des
+  Lesers (A2: 50 ms) plus Abfrageintervall des Threads (5 ms) plus Blockgrösse (10 ms), also
+  grob 65 ms. Eine Messung auf der Plattform: `TODO_`.
+- **Sender (NMOS)**: **nicht umgesetzt** (`TODO_`, IMPLEMENTATION_PLAN.md Milestone 2,
+  "Sender je Spur"). Der Ausgangs-Flow ist in der Ausgangs-Domain vorhanden und in der API
+  sichtbar (`thruLive.domainId`, `thruLive.flowId`), aber es gibt noch keinen IS-04 Source/Flow/
+  Sender und keine IS-05-Steuerung (`master_enable`) dafür. Offen dort: Lebensdauer der
+  Ressourcen bei wechselnder Kanalzahl (Spur ohne feste Breite, 3.6), Sender-Label.
+- **Abspielen**: Das Abspielen auf dem Sender gehört zum Player (Milestones 7 bis 9) und gibt
+  es noch nicht.
+- **Lesekonvention von libmxl (Korrektur)**: libmxl benennt einen Bereich mit dem Index seines
+  **letzten** Samples (einschliesslich). Der Bereich `[start, start + count)` ist also der
+  Bereich, der bei `start + count - 1` endet. Der Lese-Pfad der Engine hat bis Milestone 3
+  `start` statt `start + count - 1` übergeben (aufgenommene Samples lagen 479 Samples vor
+  ihrem Index); das ist korrigiert und mit einem nicht periodischen Test gesichert.
 
 ### 3.5 Delay-Kompensation (Vorschlag, noch nicht entschieden)
 
@@ -673,7 +752,7 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 
 | Einstellung | Standard |
 |---|---|
-| STATE_DIR | /config (MUSS beschreibbar sein, sonst Exit 78; enthält `inputs.json`, `connections.json`, `node-id`) |
+| STATE_DIR | /config (MUSS beschreibbar sein, sonst Exit 78; enthält `inputs.json`, `connections.json`, `ring.json`, `node-id`) |
 | LIBRARY_DIR | /data/library |
 | WEB_PORT | 8210 (Entscheidung von Jan, 31.12.2026; gegen die Port-Übersicht des Stacks prüfen) |
 | NMOS_PORT | 3362 (Entscheidung von Jan, 31.12.2026). Ein NMOS-WebSocket auf `NMOS_PORT`+1 = 3363 war vorgesehen; `mxl-nmos` v0.1.2 bietet keinen, Stand Milestone 2 ist er nicht umgesetzt (`TODO_`: nötig?) |
@@ -691,7 +770,7 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | NMOS_DNS_SD | false (`true` ist in diesem Build ein Fehler, Exit 78, solange `mxl-nmos` ohne Feature `dns-sd` gebaut ist) |
 | MXL_LIB_PATH | nicht gesetzt (Vorschlag, Milestone 3): Verzeichnis mit `libmxl.so.1`; ohne Wert sucht der Linker (`LD_LIBRARY_PATH`); der Wert `off` lädt libmxl nicht (nur Entwicklung und Tests ohne libmxl, die Engine meldet "nicht verfügbar") |
 | MXL_DOMAIN_SCAN_PATH | /Volumes/mxl |
-| MXL_OUTPUT_DOMAIN_DIR, MXL_OUTPUT_DOMAIN_ID | nicht gesetzt |
+| MXL_OUTPUT_DOMAIN_DIR, MXL_OUTPUT_DOMAIN_ID | nicht gesetzt. Ohne `MXL_OUTPUT_DOMAIN_DIR` kein Durchschleifen (3.4); `_ID` KANN die Domain-Id vorgeben (Vorschlag, sonst die der vorhandenen `domain_def.json`, sonst eine neue) |
 | MXL_HISTORY_DURATION_NS | 200000000 |
 | MXL_CLEANUP_ON_EXIT | false |
 | SHUTDOWN_TIMEOUT_S | 10 (mindestens 1) |
@@ -703,9 +782,9 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 Die WebRTC-Einstellungen sind Vorschlag (8.1); die Standardwerte der drei URLs sind bewusst
 leer (Beispielwerte des Stacks: TODO_).
 
-Einstellungen für Ringaufnahme, Take-Automatik, Tastaturkürzel, Zeilenhöhe, Lern-Zuordnungen,
+Die Ringaufnahme-Einstellung liegt in `STATE_DIR/ring.json` (3.1, 12.5). Einstellungen für Take-Automatik, Tastaturkürzel, Zeilenhöhe, Lern-Zuordnungen,
 Sprache, Farbschema, Breite von Spurliste und Seitenpanel, Anzeige-Verzögerung sind
-Bedienoberflächen-Einstellungen (Abschnitte 3.1, 5, 6.3, 6.7, 8.1.1, 8.2, 13.1). Ob und wo sie persistiert
+Bedienoberflächen-Einstellungen (Abschnitte 5, 6.3, 6.7, 8.1.1, 8.2, 13.1). Ob und wo sie persistiert
 werden (Projekt, `STATE_DIR`, Browser): TODO_.
 
 Ungültiger Wert: Prozess MUSS mit Exit-Code 78 und klarer Meldung (Schlüssel + Grund) enden.
@@ -749,6 +828,16 @@ Exit-Code 143.
   | `mxl_recorder_overrun_frames_total{input}` | counter | Frames, die der Schreib-Thread zu spät abholte (Annahme A8) |
   | `mxl_recorder_errors_total{input,cause}` | counter | Fehler pro Ursache, `cause` = `read` oder `write` |
   | `mxl_recorder_websocket_clients` | gauge | verbundene WebSocket-Clients |
+  | `mxl_recorder_ring_enabled` | gauge | 1, wenn die Ringaufnahme eingeschaltet ist (3.1) |
+  | `mxl_recorder_ring_active` | gauge | 1, solange ein Ring-Take läuft |
+  | `mxl_recorder_ring_window_seconds` | gauge | Dauer des Fensters (alle Ring-Takes) |
+  | `mxl_recorder_ring_window_bytes` | gauge | Bytes der Dateien des Fensters |
+  | `mxl_recorder_ring_segments` | gauge | Segmente im Fenster |
+  | `mxl_recorder_ring_pruned_segments_total` | counter | gelöschte Segmente seit Prozessstart |
+  | `mxl_recorder_ring_limit_exceeded` | gauge | 1, wenn das Fenster über dem Limit liegt und nichts Löschbares bleibt |
+  | `mxl_recorder_thru_active{input}` | gauge | 1, solange der Durchschleif-Ausgang geschrieben wird (3.4) |
+  | `mxl_recorder_thru_frames_total{input}` | counter | Frames im Durchschleif-Ausgang |
+  | `mxl_recorder_thru_errors_total{input}` | counter | Fehler des Durchschleif-Ausgangs |
 | `mxl_recorder_monitor_sessions` | gauge | laufende Hörsitzungen (Mithören, 8.1.2) |
 | `mxl_recorder_monitor_dropped_frames_total` | counter | 10-ms-Blöcke, die der Hörzweig übersprungen hat, weil er zurückfiel (8.1.2) |
 | `mxl_recorder_mediamtx_running` | gauge | 1, solange der eingebaute MediaMTX läuft (nur mit eingebautem MediaMTX) |
@@ -786,7 +875,7 @@ Allgemein:
 | `GET /api/v1/inputs` | `{inputs:[input]}` |
 | `POST /api/v1/inputs` | legt einen Eingang an (Receiver wird registriert, 3.6); Antwort 201 mit dem `input`. Kein Body nötig |
 | `GET /api/v1/inputs/{id}` | ein `input`, 404 bei unbekannter Kennung |
-| `PATCH /api/v1/inputs/{id}` | Body `{name?, armed?}`. `name` als Text setzt den Namen und `nameUser` auf true; `name: null` gibt den Namen frei (`nameUser` false, die nächste Verbindung übernimmt wieder den Sendernamen); Text: 1 bis 128 Zeichen nach Trimmen, keine Steuerzeichen (Vorschlag). `armed` schaltet scharf oder unscharf (auch ohne Verbindung und während der Aufnahme, 6.5). Antwort: das `input` |
+| `PATCH /api/v1/inputs/{id}` | Body `{name?, armed?, thru?}`. `thru` schaltet das Durchschleifen (3.4; Standard true; auch im Show-Modus und während der Aufnahme erlaubt; Vorschlag). `name` als Text setzt den Namen und `nameUser` auf true; `name: null` gibt den Namen frei (`nameUser` false, die nächste Verbindung übernimmt wieder den Sendernamen); Text: 1 bis 128 Zeichen nach Trimmen, keine Steuerzeichen (Vorschlag). `armed` schaltet scharf oder unscharf (auch ohne Verbindung und während der Aufnahme, 6.5). Antwort: das `input` |
 | `DELETE /api/v1/inputs/{id}` | entfernt Eingang und Receiver (3.6); 204. 409 bei Sperre (Show-Modus, scharf, Aufnahme) |
 | `POST /api/v1/inputs/arm` | "Alle scharf" / "Alle entschärfen": Body `{armed: true\|false}`; Antwort `{changed, unconnected}` (Zahl geänderter Eingänge, Zahl der scharfen Eingänge ohne Verbindung, 3.6). Die Aufnahme wird nie blockiert; während einer Aufnahme 409 `recording` (6.5) |
 | `GET /api/v1/mode` | `{mode:"edit"\|"show"}` |
@@ -796,6 +885,9 @@ Allgemein:
 | `POST /api/v1/transport/stop` | stoppt den Take (Dateien werden abgeschlossen); Antwort `{take}` (wie in `GET /takes/{id}`). 409 `not_recording`. Den Schutz vor Doppeltipp innerhalb der ersten Sekunde (3.2) leistet die Oberfläche, nicht die API |
 | `GET /api/v1/takes` | `{takes:[take]}`, aus `LIBRARY_DIR/<id>/take.json`, älteste zuerst (nach `createdUnix`, dann `id`); unlesbare Verzeichnisse werden übersprungen |
 | `GET /api/v1/takes/{id}` | ein `take`, 404 |
+| `PATCH /api/v1/takes/{id}` | Body `{good}`: setzt den Status "gut" des Takes (5.1, Take-Ebene; Vorschlag, schützt Ring-Segmente, 3.1); Antwort: das `take`. 404, 409 `take_running` |
+| `GET /api/v1/ring` | `{config, status}` der Ringaufnahme (3.1, Vorschlag), siehe unten |
+| `PUT /api/v1/ring` | Body mit beliebigen der Felder `{on, by, minutes, gb, protect}`; fehlende Felder bleiben. 400 bei ungültigem Wert (`minutes` 1 bis 525600, `gb` 1 bis 1000000, `by` = `time` oder `size`, unbekannte Felder), 409 `recording` während eines Takes, 409 `show_mode` im Show-Modus. Antwort wie `GET`. Die Einstellung wird in `STATE_DIR/ring.json` gespeichert |
 | `DELETE /api/v1/takes/{id}` | löscht den Take endgültig (5.2; Bestätigung ist Sache der Oberfläche); 204. 409 `take_running` für den laufenden Take. Nur Verzeichnisse mit `take.json` werden gelöscht |
 | `GET /api/v1/monitor` | Mithören, Stand (8.1.2): `{available, mediamtx{builtin, running, restarts, lastExit}, whep, maxSessions, sessions:[{session, state}]}`. `available` ist true, wenn ein Hörstrom veröffentlicht werden kann (eingebaut: Kindprozess läuft; geteilt: `PREVIEW_PUBLISH_URL` gesetzt); `whep` ist true, wenn eine WHEP-Adresse bekannt ist |
 | `PUT /api/v1/monitor/{session}` | startet oder ändert das Mithören der Sitzung; Body `{select:[{input, channel?}]}` (8.1.2). Eine leere Liste beendet die Sitzung (Antwort `{session, state:"stopped"}`). Antwort: `{session, path, whepUrl, state, error, keepaliveSeconds, selection[], downmix}` mit `selection[]` = `{input, channel, connected, channels, format, mode}` (`mode`: `mono`, `stereo`, `downmix` oder `channel`) und `downmix` = true, wenn ein Eintrag heruntergemischt wird. 400 `invalid_request` (Sitzungskennung, Body, `channel` ausserhalb des Blocks) und 400 `unsupported_format`, 404 `not_found` (unbekannter Eingang), 409 `monitor_limit`, 503 `shutting_down` |
@@ -818,6 +910,8 @@ Allgemein:
   "name": "Stage Mics", "nameUser": false,
   "format": "stereo", "channels": 2,
   "armed": false, "armedUnconnected": false,
+  "thru": true,
+  "thruLive": {"active": false, "domainId": null, "flowId": null, "frames": 0, "errors": 0, "lastError": null},
   "connection": {"state": "connected", "domainId": "<UUID>", "flowId": "<UUID>", "senderId": "<UUID>"},
   "level": {"peakDb": -12.3, "rmsDb": -20.1},
   "live": {"gapEvents": 0, "gapFrames": 0, "overrunFrames": 0, "readErrors": 0,
@@ -834,16 +928,27 @@ Allgemein:
   Vorschlag für die Farben der Oberfläche: grau = `disconnected`, grün = `connected`, orange =
   `pending` oder `no_signal`, rot = `armedUnconnected` oder `live.lastError` gesetzt.
 - `armedUnconnected`: scharf ohne Verbindung (3.6: deutlich markieren).
+- `thru`: Schalter Durchschleifen (3.4). `thruLive` (`null` ohne Verbindung, Vorschlag): `active` =
+  der Ausgangs-Flow wird gerade geschrieben (scharf, `thru`, Flow offen); `domainId`/`flowId` =
+  der Ausgangs-Flow, sobald er offen ist; `frames`, `errors`, `lastError` (zum Beispiel "no
+  output domain is configured").
 - `level`: Spitze und RMS in dBFS (höchster Kanal, letzter Messschritt, Untergrenze -120), `null`
   ohne Verbindung. `live`: Zähler der Engine, `null` ohne Verbindung.
 
 **`state`**: `{version, mode, engine{available, error, realtime}, recording, inputs[], status{connectedChannels,
-armedUnconnected, writeBufferFill, freeBytes}}`; `freeBytes` ist `null`, wenn unbekannt.
+armedUnconnected, writeBufferFill, freeBytes}, ring}`; `freeBytes` ist `null`, wenn unbekannt.
 
 **`take`**: `{id, name, createdUnix, complete, startIndex, sampleRate, fileFormat, durationFrames,
-files[{slot, channel, part, file, startIndex, frames}]}`. `complete` ist false, solange der Take
+files[{slot, channel, part, file, startIndex, frames}], ring, good, recovered}`. `ring`: Ring-Take (3.1); `good`: Status gut (Standard false); `recovered`: nach einem Absturz abgeschlossen (nur Ring-Takes). Bei einem Ring-Take listet `files` nur die noch vorhandenen Segmente, `durationFrames` ist die Dauer des Rests. `complete` ist false, solange der Take
 läuft oder abgestürzt ist (dann sind `files` leer und `durationFrames` null, `TODO_`: Dauer aus den
 Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (Summe über die Teile).
+
+**`ring`** (Vorschlag, 3.1): `{config{on, by, minutes, gb, protect}, status{active, takeId, segmentFrames,
+segments, windowFrames, windowBytes, prunedSegments, prunedTakes, limitExceeded, limitFrames, limitBytes,
+rateBytesPerSecond, recordableFrames, freeBytes}}`. `limitFrames` und `limitBytes` nennen das Limit in beiden
+Einheiten; die nicht eingestellte wird aus der Datenrate der scharfen, verbundenen Kanäle berechnet
+(`rateBytesPerSecond` = Kanäle x 48000 x 4; `null`, wenn keine Kanäle scharf sind). `recordableFrames` =
+freier Speicher geteilt durch die Datenrate (so lange hätte die Aufnahme ohne Ring noch Platz).
 
 ### 12.3 WebSocket `/api/v1/ws` (Entwurf, Milestone 3)
 
@@ -854,11 +959,12 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 
   | `type` | Inhalt |
   |---|---|
-  | `input` | `{event, id, input}`: `event` = `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed`, `state` (Wechsel von `connected` und `no_signal`); `input` ist das ganze Objekt (bei `removed` `null`) |
+  | `input` | `{event, id, input}`: `event` = `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed`, `thru`, `state` (Wechsel von `connected` und `no_signal`); `input` ist das ganze Objekt (bei `removed` `null`) |
   | `recording` | `{recording, take}`: Start (`take` null) und Stop (`recording` null, `take` = abgeschlossener Take) |
   | `mode` | `{mode}` |
   | `meters` | `{inputs:{"in-1":{peakDb:[..], rmsDb:[..]}}}` je verbundenem Eingang, ein Wert pro Kanal in dBFS (Untergrenze -120), etwa **20 Hz**; keine Nachricht, solange nichts verbunden ist. `peakDb` ist die Spitze seit der vorigen Nachricht, `rmsDb` der RMS der letzten 100 ms (Engine) |
-  | `status` | etwa 1 Hz: `{status{connectedChannels, armedUnconnected, writeBufferFill, freeBytes}, inputs:{"in-1":{live{...}}}}` (Lücken-Zähler, Schreibpuffer, freier Speicher) |
+  | `status` | etwa 1 Hz: `{status{connectedChannels, armedUnconnected, writeBufferFill, freeBytes}, inputs:{"in-1":{live{...}, thruLive{...}}}, ring{...}}` (Lücken-Zähler, Schreibpuffer, freier Speicher, Durchschleif-Ausgang, Status der Ringaufnahme wie `ring.status`) |
+  | `ring` | `{event, ring}`: `event` = `config` (Einstellung geändert) oder `segment` (neues Segment, Segment gelöscht); `ring` wie in `GET /api/v1/ring` (Vorschlag, 3.1) |
 
 - Die Pegel von 8.1 (10 Hz) gelten für das Mithören; für die Meter der Oberfläche gilt hier 20 Hz
   (Auftrag Milestone 3, `TODO_` bestätigen).
@@ -886,6 +992,13 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 
 - `STATE_DIR/inputs.json`: Slots mit Nummer, Name, `nameUser` und **`armed`** (neu, Vorgabe
   false; ältere Dateien ohne das Feld bleiben lesbar). Der Schlüsselzähler wächst nur.
+- `STATE_DIR/inputs.json` enthält je Slot zusätzlich **`thru`** (Durchschleifen, 3.4; Vorgabe
+  true; ältere Dateien ohne das Feld gelten als an).
+- `STATE_DIR/ring.json`: `{version:1, on, by, minutes, gb, protect}` (3.1, Vorschlag), atomar
+  geschrieben; fehlt die Datei, gelten die Vorgaben, ist sie ungültig, wird sie beim Start
+  gemeldet und es gelten die Vorgaben (die Datei wird erst bei der nächsten Änderung ersetzt).
+- `LIBRARY_DIR/<id>/take.json` eines Ring-Takes trägt zusätzlich `ring: true`, `segment_frames`,
+  `good`; nach einer Wiederherstellung `recovered: true` (3.1).
 - `STATE_DIR/connections.json`: die aktiven IS-05-Verbindungen. Nach dem Neustart stellt der
   Dienst zuerst den Scharf-Zustand her und dann über `restore` (ohne Sperrprüfung, 3.6) die
   Verbindungen.

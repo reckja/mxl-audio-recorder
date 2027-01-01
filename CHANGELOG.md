@@ -5,6 +5,23 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (milestones 12 and 13, backend only)
+- **Ring recording** (SPECIFICATION.md 3.1, proposal): setting `{on, by, minutes, gb, protect}` in
+  `STATE_DIR/ring.json`, `GET/PUT /api/v1/ring`; ring takes are written in sample-exact segments,
+  the oldest whole segments of all ring takes are deleted to keep the window within a time or size
+  limit; protection of takes marked good (`PATCH /api/v1/takes/{id}`); ring takes a crash left open
+  are completed at the next start; `ring` in `state`, in the 1 Hz `status` message and as its own
+  WebSocket message; metrics `mxl_recorder_ring_*` (proposed names).
+- **Pass-through** (3.4): `thru` per input (default on, PATCH, persistent, usable in show mode and
+  while recording); an armed, connected input is written to an MXL flow in the own output domain
+  (`MXL_OUTPUT_DOMAIN_DIR`) with the same sample indexes, in its own thread (recording untouched);
+  `thruLive` in the input, metrics `mxl_recorder_thru_*`. **No NMOS sender yet** (`TODO_`).
+
+### Fixed
+- The libmxl read path named the range `[start, start + count)` by `start`; libmxl names a range by
+  the index of its last sample. Recorded samples were 479 samples ahead of their index. Fixed and
+  covered by a test that a periodic signal could not give.
+
 ### Added
 
 - Authentication of the HTTP interface (proposal, SPECIFICATION.md 14.1): with `API_TOKEN` set,

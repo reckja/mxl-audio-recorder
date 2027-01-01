@@ -9,6 +9,7 @@ pub mod http;
 pub mod inputs;
 pub mod monitor;
 pub mod nmos;
+pub mod ring;
 pub mod state;
 pub mod takes;
 pub mod webui;
