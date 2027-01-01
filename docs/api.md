@@ -11,7 +11,9 @@ web port to untrusted networks, and use TLS (reverse proxy) when a token is set.
 - Errors: `{"error":{"code":"...","message":"..."}}`. Codes: 400 `invalid_request`, 404
   `not_found`, 409 `show_mode`, `armed`, `recording`, `already_recording`, `not_recording`,
   `nothing_armed`, `take_exists`, `take_running`, `monitor_limit`, 400 also `unsupported_format`,
-  503 `engine_unavailable`, `shutting_down`, 500 `internal`. Read `code`, not `message`.
+  503 `engine_unavailable`, `shutting_down`, 500 `internal`. The project adds 409 `target_busy`, `drop_refused`,
+  `clip_recording`, `take_missing`, `take_incomplete`, `tracks_missing`, `group_not_empty`, `audio_unavailable`.
+  Read `code`, not `message`.
 
 ## Authentication
 
@@ -89,6 +91,36 @@ grey, orange, green, orange; red when `armedUnconnected` or `live.lastError` is 
 is one of `mono`, `stereo`, `3.0`, `4.0`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` (the ids of
 the prototype); it is `null` without a connection.
 
+## Project (editing, backend only)
+
+The non-destructive edit state: groups, tracks, clips, markers, range envelopes and take
+properties, with undo and redo. **Draft**, see SPECIFICATION.md 12.7 (German, normative). The audio
+of the takes is never changed. Times are **frames** (48 kHz samples) on the platform clock, not
+seconds; channel indexes are 0-based.
+
+| Request | Effect |
+|---|---|
+| `GET /api/v1/project` | the project (`groups, tracks, takes, clips, markers, envs`) plus `revision`, `canUndo`, `canRedo`; while recording also one virtual clip per recording slot (`live: true`, growing `dur`) |
+| `PUT /api/v1/project` | replace it (import); edit mode, not while recording; clears undo |
+| `POST /api/v1/project/undo`, `.../redo` | one step back or forward (200, `changed: false` when there is none) |
+| `POST /api/v1/project/groups`, `PATCH`/`DELETE .../groups/{id}` | groups (delete only when empty) |
+| `PATCH /api/v1/project/tracks/{id}` | `{groupId?, index?, color?, height?}` or `{mute?, solo?, expanded?, folded?}` (no undo) |
+| `POST /api/v1/project/clips/{split,delete,duplicate,move,drop,trim,patch,paste}` | clip commands; `clipIds` plus `level` (`group`, `block`, `channel`) |
+| `GET`/`PATCH /api/v1/project/clips/{id}`, `POST .../clips/{id}/sync` | one clip (with `sources[]`), change it, make it synchronous |
+| `POST /api/v1/project/range` | `{op: mute\|delete\|cut\|copy\|duplicate\|normalize, a, b, trackIds?}` |
+| `PUT /api/v1/project/envs`, `DELETE .../envs/{id}` | gain and fades over a range |
+| `POST /api/v1/project/markers`, `PATCH`/`DELETE .../markers/{id}` | markers |
+| `PATCH /api/v1/project/takes/{id}` | `{name?, note?, bad?, color?}`; `bad` sets all clips of the take |
+| `POST /api/v1/project/takes/{id}/insert`, `.../remove` | put a library take on the timeline, take it off again |
+| `GET /api/v1/takes/{id}/peaks?slot=&channel=&columns=&from=&to=` | min and max per column from the WAV files (`channel` 1-based) |
+
+Every change answers `{revision, canUndo, canRedo, changed, created[], delta}`; the WebSocket sends
+`{"type":"project","event":"changed|undo|redo|system|replaced","revision":N,"delta":{...}}`. A client that
+misses a revision reloads `GET /project`. Commands with the same `coalesce` text within a second are one
+undo step (dragging). Show mode refuses editing (409 `show_mode`); setting and renaming markers, mute,
+solo and folding stay. A recording puts its clips on the timeline when it stops (no undo step); clips
+it overwrites are cut out as one undo step. The project is saved in `STATE_DIR/project.json` (autosave).
+
 ## Monitoring (milestone 10, backend only)
 
 Listening is a path of its own (SPECIFICATION.md 8.1 and 8.1.2): a thread per browser session
@@ -117,6 +149,7 @@ The server sends JSON objects with a `type`; clients send nothing that is acted 
 | `state` | **first message**: the same as `GET /api/v1/state` |
 | `input` | `{event, id, input}`; `event` is `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed`, `thru` or `state` (`connected` and `no_signal` switch); `input` is the whole object, `null` for `removed` |
 | `recording` | `{recording, take}`: start (`take` null) and stop (`recording` null, `take` set) |
+| `project` | `{event, revision, canUndo, canRedo, delta?}`: a change of the project (see Project) |
 | `mode` | `{mode}` |
 | `ring` | `{event, ring}`: `event` is `config` or `segment`; `ring` as `GET /api/v1/ring` (proposal) |
 | `meters` | about 20 Hz: `{inputs:{"in-1":{peakDb:[..],rmsDb:[..]}}}`, dBFS per channel, floor -120 |

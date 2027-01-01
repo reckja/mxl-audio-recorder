@@ -2015,3 +2015,6 @@ mod auth {
         assert!(!body.contains(TOKEN));
     }
 }
+
+#[path = "project_api_tests.rs"]
+mod project;

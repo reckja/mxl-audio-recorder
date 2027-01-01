@@ -33,6 +33,24 @@ versioning follows SemVer.
 - `API_TOKEN` is validated: 16 to 128 characters of `A-Z a-z 0-9 - . _ ~`, otherwise exit 78
   (the message never contains the value).
 
+### Added (editing model in the backend, no `web/`)
+
+- Project (SPECIFICATION.md 6, new 12.7, proposal): the non-destructive edit state in
+  `crates/arec-core/src/project/`: groups, tracks (one per input), clips, markers, range
+  envelopes and take properties; times in frames on the platform clock. Commands with undo and
+  redo (200 steps, in memory, same `coalesce` key within 1 s is one step), checks for source
+  limits, overlaps, formats and the 64-channel sum, group/block/channel level, single channels
+  moved to mono tracks and back, range commands (mute, cut, delete, copy, duplicate, normalize).
+- REST `/api/v1/project...` and WebSocket message `project` (deltas with a revision); show mode
+  locks editing; editing is allowed while recording in edit mode (clips of the running take are
+  virtual and not editable until the stop).
+- A stopped take puts its clips on the timeline by itself (no undo step); what it records over is
+  cut out as one undo step (3.3, proposal). Deleting a take removes its clips and undo entries.
+- Project file `STATE_DIR/project.json` (atomic, autosave, saved at shutdown); an unusable file is moved
+  aside, never overwritten.
+- `GET /api/v1/takes/{id}/peaks`: min/max per column from the WAV files (parts, late start), cached in
+  memory and in `STATE_DIR/peaks/`.
+
 ### Added (milestone 10: monitoring over WebRTC, backend only, no `web/`)
 - Listening path (SPECIFICATION.md 8.1, new section 8.1.2): a thread per browser session reads
   the engine's rings (`Engine::tap`; the real-time reader threads are untouched), mixes 10 ms

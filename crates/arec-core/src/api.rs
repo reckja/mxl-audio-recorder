@@ -11,12 +11,15 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+
+use crate::project::ops::{ClipPatch, Edge, Level, RangeOp};
+use crate::project::{Clip, FadeShape, Op};
 
 use crate::config::Secret;
 use crate::control::{ApiError, RecordRequest, Recorder};
@@ -65,6 +68,8 @@ pub fn router(recorder: Arc<Recorder>, token: Option<Secret>) -> Router {
             "/takes/{id}",
             get(get_take).patch(patch_take).delete(delete_take),
         )
+        .route("/takes/{id}/peaks", get(get_peaks))
+        .merge(project_routes())
         .route("/monitor", get(get_monitor))
         .route(
             "/monitor/{session}",
@@ -273,6 +278,616 @@ async fn patch_take(
 async fn delete_take(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {
     r.delete_take(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- project (12.7) -------------------------------------------------------------------
+
+fn project_routes() -> Router<Arc<Recorder>> {
+    Router::new()
+        .route("/project", get(get_project).put(put_project))
+        .route("/project/undo", post(project_undo))
+        .route("/project/redo", post(project_redo))
+        .route("/project/groups", post(create_group))
+        .route(
+            "/project/groups/{id}",
+            patch(patch_group).delete(delete_group),
+        )
+        .route("/project/tracks/{id}", patch(patch_track))
+        .route("/project/clips/split", post(clips_split))
+        .route("/project/clips/delete", post(clips_delete))
+        .route("/project/clips/duplicate", post(clips_duplicate))
+        .route("/project/clips/move", post(clips_move))
+        .route("/project/clips/drop", post(clips_drop))
+        .route("/project/clips/trim", post(clips_trim))
+        .route("/project/clips/patch", post(clips_patch))
+        .route("/project/clips/paste", post(clips_paste))
+        .route("/project/clips/{id}", get(get_clip).patch(patch_clip))
+        .route("/project/clips/{id}/sync", post(clip_sync))
+        .route("/project/range", post(project_range))
+        .route("/project/envs", axum::routing::put(put_env))
+        .route("/project/envs/{id}", axum::routing::delete(delete_env))
+        .route("/project/markers", post(create_marker))
+        .route(
+            "/project/markers/{id}",
+            patch(patch_marker).delete(delete_marker),
+        )
+        .route("/project/takes/{id}", patch(patch_project_take))
+        .route("/project/takes/{id}/insert", post(take_insert))
+        .route("/project/takes/{id}/remove", post(take_remove))
+}
+
+/// A body that must be present and have the expected shape; `coalesce` (12.7) is taken out
+/// first.
+fn strict<T: DeserializeOwned>(bytes: &Bytes) -> ApiResult<(T, Option<String>)> {
+    let mut v: Value = serde_json::from_slice(bytes)
+        .map_err(|e| ApiError::invalid(format!("invalid body: {e}")))?;
+    let coalesce = match v.as_object_mut().and_then(|o| o.remove("coalesce")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s),
+        Some(_) => return Err(ApiError::invalid("coalesce must be a text")),
+    };
+    let t =
+        serde_json::from_value(v).map_err(|e| ApiError::invalid(format!("invalid body: {e}")))?;
+    Ok((t, coalesce))
+}
+
+async fn get_project(State(r): Rec) -> Json<Value> {
+    Json(r.project_json())
+}
+
+async fn put_project(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    Ok(Json(r.project_import(&bytes)?))
+}
+
+async fn project_undo(State(r): Rec) -> ApiResult<Json<Value>> {
+    Ok(Json(r.project_undo(false)?))
+}
+
+async fn project_redo(State(r): Rec) -> ApiResult<Json<Value>> {
+    Ok(Json(r.project_undo(true)?))
+}
+
+async fn run(r: &Arc<Recorder>, op: Op, coalesce: Option<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(r.project_apply(op, coalesce).await?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GroupBody {
+    name: Option<String>,
+    color: Option<String>,
+    index: Option<usize>,
+    collapsed: Option<bool>,
+}
+
+async fn create_group(State(r): Rec, bytes: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
+    let b: GroupBody = if bytes.iter().all(u8::is_ascii_whitespace) {
+        GroupBody {
+            name: None,
+            color: None,
+            index: None,
+            collapsed: None,
+        }
+    } else {
+        strict(&bytes)?.0
+    };
+    if b.index.is_some() || b.collapsed.is_some() {
+        return Err(ApiError::invalid("only name and color can be given"));
+    }
+    let v = r
+        .project_apply(
+            Op::CreateGroup {
+                name: b.name,
+                color: b.color,
+            },
+            None,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(v)))
+}
+
+async fn patch_group(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (b, c): (GroupBody, _) = strict(&bytes)?;
+    if let Some(collapsed) = b.collapsed {
+        if b.name.is_some() || b.color.is_some() || b.index.is_some() {
+            return Err(ApiError::invalid(
+                "collapsed is sent on its own (it is not an undo step)",
+            ));
+        }
+        return run(&r, Op::CollapseGroup { id, collapsed }, c).await;
+    }
+    run(
+        &r,
+        Op::UpdateGroup {
+            id,
+            name: b.name,
+            color: b.color,
+            index: b.index,
+        },
+        c,
+    )
+    .await
+}
+
+async fn delete_group(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&r, Op::DeleteGroup { id }, None).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrackBody {
+    group_id: Option<String>,
+    index: Option<usize>,
+    #[serde(default, deserialize_with = "crate::project::ops::present")]
+    color: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::project::ops::present")]
+    height: Option<Option<u32>>,
+    mute: Option<bool>,
+    solo: Option<bool>,
+    expanded: Option<bool>,
+    folded: Option<bool>,
+}
+
+async fn patch_track(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (b, c): (TrackBody, _) = strict(&bytes)?;
+    let flags = b.mute.is_some() || b.solo.is_some() || b.expanded.is_some() || b.folded.is_some();
+    let structure =
+        b.group_id.is_some() || b.index.is_some() || b.color.is_some() || b.height.is_some();
+    if flags && structure {
+        return Err(ApiError::invalid(
+            "mute, solo, expanded and folded are sent on their own (they are not undo steps)",
+        ));
+    }
+    if flags {
+        return run(
+            &r,
+            Op::TrackFlags {
+                id,
+                mute: b.mute,
+                solo: b.solo,
+                expanded: b.expanded,
+                folded: b.folded,
+            },
+            c,
+        )
+        .await;
+    }
+    run(
+        &r,
+        Op::UpdateTrack {
+            id,
+            group_id: b.group_id,
+            index: b.index,
+            color: b.color,
+            height: b.height,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SplitBody {
+    clip_ids: Vec<String>,
+    at: i64,
+    #[serde(default)]
+    level: Level,
+}
+
+async fn clips_split(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (SplitBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Split {
+            ids: b.clip_ids,
+            at: b.at,
+            level: b.level,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IdsBody {
+    clip_ids: Vec<String>,
+    #[serde(default)]
+    level: Level,
+}
+
+async fn clips_delete(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (IdsBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Delete {
+            ids: b.clip_ids,
+            level: b.level,
+        },
+        c,
+    )
+    .await
+}
+
+async fn clips_duplicate(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (IdsBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Duplicate {
+            ids: b.clip_ids,
+            level: b.level,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MoveBody {
+    clip_ids: Vec<String>,
+    delta: i64,
+    #[serde(default)]
+    copy: bool,
+    #[serde(default)]
+    level: Level,
+}
+
+async fn clips_move(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (MoveBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Move {
+            ids: b.clip_ids,
+            delta: b.delta,
+            copy: b.copy,
+            level: b.level,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DropBody {
+    clip_id: String,
+    start: i64,
+    track_id: String,
+    ch: Option<u32>,
+    to_row: Option<u32>,
+    #[serde(default)]
+    copy: bool,
+}
+
+async fn clips_drop(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (DropBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Drop {
+            id: b.clip_id,
+            start: b.start,
+            track_id: b.track_id,
+            ch: b.ch,
+            to_row: b.to_row,
+            copy: b.copy,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrimBody {
+    clip_id: String,
+    edge: Edge,
+    to: i64,
+    #[serde(default)]
+    level: Level,
+}
+
+async fn clips_trim(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (TrimBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Trim {
+            id: b.clip_id,
+            edge: b.edge,
+            to: b.to,
+            level: b.level,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PatchClipsBody {
+    clip_ids: Vec<String>,
+    #[serde(default)]
+    level: Level,
+    patch: ClipPatch,
+}
+
+async fn clips_patch(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (PatchClipsBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Patch {
+            ids: b.clip_ids,
+            level: b.level,
+            patch: b.patch,
+        },
+        c,
+    )
+    .await
+}
+
+async fn patch_clip(State(r): Rec, Path(id): Path<String>, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (patch, c): (ClipPatch, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Patch {
+            ids: vec![id],
+            level: Level::Block,
+            patch,
+        },
+        c,
+    )
+    .await
+}
+
+async fn get_clip(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(r.project_clip(&id)?))
+}
+
+async fn clip_sync(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&r, Op::Sync { id }, None).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasteBody {
+    clips: Vec<Clip>,
+    at: i64,
+}
+
+async fn clips_paste(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (PasteBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Paste {
+            clips: b.clips,
+            at: b.at,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RangeBody {
+    op: RangeOp,
+    a: i64,
+    b: i64,
+    track_ids: Option<Vec<String>>,
+}
+
+async fn project_range(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (RangeBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::Range {
+            op: b.op,
+            a: b.a,
+            b: b.b,
+            track_ids: b.track_ids,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnvBody {
+    a: i64,
+    b: i64,
+    gain_db: Option<f64>,
+    fade_in: Option<i64>,
+    fade_out: Option<i64>,
+    in_shape: Option<FadeShape>,
+    out_shape: Option<FadeShape>,
+}
+
+async fn put_env(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let (b, c): (EnvBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::EnvSet {
+            a: b.a,
+            b: b.b,
+            gain_db: b.gain_db,
+            fade_in: b.fade_in,
+            fade_out: b.fade_out,
+            in_shape: b.in_shape,
+            out_shape: b.out_shape,
+        },
+        c,
+    )
+    .await
+}
+
+async fn delete_env(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&r, Op::EnvDelete { id }, None).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MarkerBody {
+    t: Option<i64>,
+    name: Option<String>,
+    take_id: Option<String>,
+}
+
+async fn create_marker(State(r): Rec, bytes: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
+    let (b, c): (MarkerBody, _) = strict(&bytes)?;
+    let t = b.t.ok_or_else(|| ApiError::invalid("t is required"))?;
+    let v = r
+        .project_apply(
+            Op::AddMarker {
+                t,
+                name: b.name,
+                take_id: b.take_id,
+            },
+            c,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(v)))
+}
+
+async fn patch_marker(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (b, c): (MarkerBody, _) = strict(&bytes)?;
+    if b.take_id.is_some() {
+        return Err(ApiError::invalid("takeId cannot be changed"));
+    }
+    run(
+        &r,
+        Op::UpdateMarker {
+            id,
+            t: b.t,
+            name: b.name,
+        },
+        c,
+    )
+    .await
+}
+
+async fn delete_marker(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&r, Op::DeleteMarker { id }, None).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TakeMetaBody {
+    #[serde(default, deserialize_with = "crate::project::ops::present")]
+    name: Option<Option<String>>,
+    note: Option<String>,
+    bad: Option<bool>,
+    #[serde(default, deserialize_with = "crate::project::ops::present")]
+    color: Option<Option<String>>,
+}
+
+async fn patch_project_take(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (b, c): (TakeMetaBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::TakeMeta {
+            id,
+            name: b.name,
+            note: b.note,
+            bad: b.bad,
+            color: b.color,
+        },
+        c,
+    )
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InsertBody {
+    at: i64,
+    track_ids: Option<Vec<String>>,
+}
+
+async fn take_insert(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let (b, c): (InsertBody, _) = strict(&bytes)?;
+    run(
+        &r,
+        Op::TakeInsert {
+            id,
+            at: b.at,
+            track_ids: b.track_ids,
+        },
+        c,
+    )
+    .await
+}
+
+async fn take_remove(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    run(&r, Op::TakeRemove { id }, None).await
+}
+
+/// `GET /takes/{id}/peaks?slot=&channel=&columns=&from=&to=` (12.7).
+async fn get_peaks(
+    State(r): Rec,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> ApiResult<Json<crate::project::peaks::Peaks>> {
+    let (mut slot, mut channel, mut columns, mut from, mut to) =
+        (None, 1u64, 1024usize, None, None);
+    let num = |k: &str, v: &str| -> ApiResult<i64> {
+        v.parse::<i64>()
+            .map_err(|_| ApiError::invalid(format!("{k} must be a whole number")))
+    };
+    for pair in query
+        .as_deref()
+        .unwrap_or("")
+        .split('&')
+        .filter(|p| !p.is_empty())
+    {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        match k {
+            "slot" => slot = Some(v.to_string()),
+            "channel" => {
+                channel = u64::try_from(num(k, v)?)
+                    .map_err(|_| ApiError::invalid("channel starts at 1"))?
+            }
+            "columns" => {
+                columns = usize::try_from(num(k, v)?)
+                    .map_err(|_| ApiError::invalid("columns must be positive"))?
+            }
+            "from" => from = Some(num(k, v)?),
+            "to" => to = Some(num(k, v)?),
+            other => return Err(ApiError::invalid(format!("unknown parameter {other}"))),
+        }
+    }
+    let slot = slot.ok_or_else(|| ApiError::invalid("slot is required"))?;
+    if channel == 0
+        || !slot
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError::invalid("slot or channel is not valid"));
+    }
+    Ok(Json(
+        r.take_peaks(&id, slot, channel, from, to, columns).await?,
+    ))
 }
 
 // ---- monitoring (8.1.2) ---------------------------------------------------------------
