@@ -33,6 +33,7 @@ use crate::inputs::{
     AttachError, Connection, ConnectionPolicy, FlowAttach, FlowInfo, InputError, InputEvent,
     Inputs, LockReason, SlotView,
 };
+use crate::monitor::Monitor;
 use crate::nmos::{self, Deps, InputNode, RemoveError};
 use crate::ring::{self, RingJson, RingPatch, RingSettings};
 use crate::takes::{self, TakeJson};
@@ -55,6 +56,8 @@ const DIR_CHECK_EVERY: Duration = Duration::from_secs(5);
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+mod monitoring;
 
 // ---- errors ---------------------------------------------------------------------------
 
@@ -468,6 +471,9 @@ pub struct ArmAllResult {
 // ---- the recorder ---------------------------------------------------------------------
 
 pub struct Recorder {
+    settings: Arc<Settings>,
+    monitor: Arc<Monitor>,
+    mediamtx_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     engine: Arc<Engine>,
     node: InputNode,
     inputs: Arc<Inputs>,
@@ -528,7 +534,11 @@ impl Recorder {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (closing, _) = watch::channel(false);
         let status = Arc::new(engine.status());
+        let monitor = Monitor::new(cfg, engine.clone());
         let recorder = Arc::new(Self {
+            settings: Arc::new(cfg.clone()),
+            monitor,
+            mediamtx_task: Mutex::new(None),
             engine,
             node,
             inputs,
@@ -1203,6 +1213,7 @@ impl Recorder {
     /// The shutdown has begun: refuse changes, tell the WebSocket handlers to close.
     pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
+        self.monitor.stop_all();
         let _ = self.closing.send(true);
     }
 
@@ -1210,6 +1221,13 @@ impl Recorder {
     /// Call [`Recorder::begin_shutdown`] first.
     pub async fn shutdown(&self, timeout: Duration) {
         self.begin_shutdown();
+        // The built-in MediaMTX stops with the closing signal (V8).
+        let mediamtx = lock(&self.mediamtx_task).take();
+        if let Some(task) = mediamtx {
+            if tokio::time::timeout(timeout, task).await.is_err() {
+                tracing::warn!("the MediaMTX child did not stop within the shutdown timeout");
+            }
+        }
         let running = lock(&self.recording).as_ref().map(|r| r.take_id.clone());
         let engine = self.engine.clone();
         let job = tokio::task::spawn_blocking(move || engine.shutdown());
@@ -1347,6 +1365,33 @@ impl Recorder {
             "gauge",
             self.ws_clients().to_string(),
         );
+        gauge(
+            "monitor_sessions",
+            "Running monitoring sessions.",
+            "gauge",
+            self.monitor.session_count().to_string(),
+        );
+        gauge(
+            "monitor_dropped_frames_total",
+            "10 ms blocks the monitoring branch skipped because it fell behind.",
+            "counter",
+            self.monitor.dropped_frames().to_string(),
+        );
+        if self.monitor.builtin() {
+            let child = self.monitor.child().status();
+            gauge(
+                "mediamtx_running",
+                "1 while the built-in MediaMTX runs.",
+                "gauge",
+                u8::from(child.running).to_string(),
+            );
+            gauge(
+                "mediamtx_restarts_total",
+                "Restarts of the built-in MediaMTX.",
+                "counter",
+                child.restarts.to_string(),
+            );
+        }
         let live: Vec<_> = status.slots.iter().filter(|s| s.connected).collect();
         if !live.is_empty() {
             let mut family = |name: &str, help: &str, f: &dyn Fn(&engine::SlotStatus) -> u64| {

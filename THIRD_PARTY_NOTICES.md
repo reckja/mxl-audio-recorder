@@ -47,6 +47,11 @@ Transitive dependencies are listed in `Cargo.lock`.
 | axum features `ws` and `json` (pulls `tokio-tungstenite` MIT, `tungstenite` MIT OR Apache-2.0, `sha1`, `base64`, `data-encoding`) | MIT, MIT OR Apache-2.0 | M3 |
 | tokio-tungstenite (tests only, WebSocket client) | MIT | M3 |
 | hound, mxl, uuid (tests of the `arec` crate only) | Apache-2.0, Apache-2.0, MIT OR Apache-2.0 | M3 |
+| opus 0.4 (Rust bindings, https://github.com/SpaceManiac/opus-rs) | MIT OR Apache-2.0 | M10 |
+| opusic-sys 0.7 (builds libopus from bundled source, static) and libopus itself (Xiph.Org, Skype, Octasic, CSIRO, Mozilla, Amazon and others) | BSD-3-Clause | M10 |
+| libc (tests of the `arec` crate) | MIT OR Apache-2.0 | M10 |
+| tokio feature `process` (MediaMTX child process) | MIT | M10 |
+| MediaMTX v1.20.1 (https://github.com/bluenviron/mediamtx, **program**, not linked: started as a child process, binary in the container image only) | MIT | M10 |
 
 Transitive licences seen with `cargo metadata` at M2 (no GPL, no AGPL): MIT, Apache-2.0,
 Unicode-3.0, ISC, BSD-3-Clause, Zlib, CDLA-Permissive-2.0, and a few dual or triple licences.
@@ -69,14 +74,31 @@ files name the origin in their header. `mxl-nmos` itself was extracted from the 
 TODO_ generate the full transitive license list automatically (for example with
 `cargo about` or `cargo deny`) before the first release.
 
-Planned but not yet included: further code from the MXL Audio Mixer (for example for
-WebRTC listening; to be listed here when it happens), the NMOS implementation, the WebRTC
-stack. libmxl itself is not part of this repository (revision pinned in the Dockerfile
+### Code taken over for monitoring (milestone 10)
+
+From aPlay (`reckja/mxl-audio-player`, MIT, Copyright (c) 2026 reckja; same owner), which in turn
+adapted parts from the MXL Audio Mixer (MIT, Copyright (c) 2026 Adrian Hilber). Adapted, not copied
+verbatim; each file says so in its header:
+
+- `crates/arec-core/src/monitor/rtsp.rs`: the RTSP publisher (OPTIONS, ANNOUNCE, SETUP, RECORD,
+  interleaved RTP with Opus). Source `src/preview/rtsp.rs`.
+- `crates/arec-core/src/monitor/mediamtx.rs`: the configuration of the built-in MediaMTX and the
+  supervised child process with backoff. Source `src/preview/mediamtx.rs`.
+- `crates/arec-core/src/monitor/downmix.rs`: the downmix preset format (`Db`, `Matrix`, `Downmix`),
+  import of the mixer's settings, BS.775 reference rows. Source `src/downmix.rs`.
+- `crates/arec-core/src/monitor/mix.rs`: the soft limiter and the power sum of single channels.
+  Source `src/preview/monitor.rs`.
+- The Opus settings (48 kHz, stereo, 10 ms, 128 kbit/s) and the WHEP forwarding follow
+  `src/preview/mod.rs` and `src/api.rs`.
+
+libopus (BSD-3-Clause) is linked statically; its `COPYING` is installed in the image under
+`/usr/share/doc/libopus/COPYING`, the MediaMTX licence under `/usr/share/doc/mediamtx/LICENSE`
+(`docker/Dockerfile`). Building needs `cmake` and a C compiler (no system libopus).
+
+Planned but not yet included: the NMOS sender implementation. libmxl itself is not part of this repository (revision pinned in the Dockerfile
 label `io.dmf.mxl.revision`). Their licenses will be listed here when they are added. GPL-licensed code must not be added.
-Planned but not yet included: further code from the MXL Audio Mixer (MIT), if taken over for
-WebRTC listening (to be listed here when it happens), MXL (revision pinned in the Dockerfile label
-`io.dmf.mxl.revision`), WebRTC stack. Their licenses will be
-listed here when they are added. GPL-licensed code must not be added.
+Planned but not yet included: MXL (revision pinned in the Dockerfile label
+`io.dmf.mxl.revision`). Its licence will be listed here when it is added. GPL-licensed code must not be added.
 
 ## Web UI prototype (`web/`)
 

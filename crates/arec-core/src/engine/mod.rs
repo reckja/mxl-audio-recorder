@@ -250,6 +250,45 @@ pub struct Status {
     pub realtime: RealtimeStatus,
 }
 
+/// Read access to the samples of a connected slot, for the monitoring path (SPECIFICATION.md
+/// 8.1.2). It reads the slot's ring like the writer thread does: the reader thread is not
+/// involved (no lock, no allocation on its path), a consumer that is too slow loses the oldest
+/// frames, never the reader.
+#[derive(Clone)]
+pub struct Tap {
+    rt: Arc<SlotRt>,
+    channels: usize,
+}
+
+impl Tap {
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// One past the newest complete frame (sample index on the platform clock); 0 before the
+    /// first block.
+    pub fn head(&self) -> u64 {
+        self.rt.ring.head()
+    }
+
+    /// False once the reader thread of this connection has ended.
+    pub fn alive(&self) -> bool {
+        self.rt.alive.load(Ordering::Relaxed)
+    }
+
+    /// Same connection as `other`?
+    pub fn same_as(&self, other: &Tap) -> bool {
+        Arc::ptr_eq(&self.rt, &other.rt)
+    }
+
+    /// Copy frames `[from, from + n)` planar into `dst` (channel `c` at `dst[c * stride..]`);
+    /// the range must be complete (`from + n <= head()`). Returns the frames that were
+    /// overwritten before they could be read (zeroed in `dst`).
+    pub fn read(&self, from: u64, n: usize, dst: &mut [f32], stride: usize) -> usize {
+        self.rt.ring.read(from, n, dst, stride).lost
+    }
+}
+
 /// Counters shared by the reader threads for the real-time status.
 #[derive(Default)]
 pub struct RealtimeReport {
@@ -589,6 +628,17 @@ impl Engine {
             .slots
             .get(slot_key)
             .is_some_and(|e| e.armed.load(Ordering::Relaxed))
+    }
+
+    /// The samples of a connected slot for the monitoring path; `None` while the slot is not
+    /// connected. Cheap: it takes only the small lock of the writer's slot list, never the
+    /// engine lock (which a take start or a connection change can hold for a while).
+    pub fn tap(&self, slot_key: &str) -> Option<Tap> {
+        let slots = self.writer_slots.lock().ok()?;
+        slots.iter().find(|w| w.key == slot_key).map(|w| Tap {
+            rt: w.rt.clone(),
+            channels: w.channels,
+        })
     }
 
     /// Is a take running?

@@ -19,6 +19,7 @@ libc.workspace = true
 mxl.workspace = true
 mxl-nmos.workspace = true
 reqwest.workspace = true
+opus.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

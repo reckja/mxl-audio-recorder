@@ -108,7 +108,7 @@ Priorities (planned):
 
 `RECORDER_RT_PRIORITY` is applied to the reader threads (milestone 1); the result is the metric `mxl_recorder_realtime`.
 
-## Monitoring path (planned, milestone 10)
+## Monitoring path (backend implemented, milestone 10)
 
 Monitoring is a listening path only. It follows the chain used by aPlay:
 Opus (stereo, 10 ms frames, 128 kbit/s), sent via RTSP to MediaMTX, played in the browser
@@ -147,10 +147,10 @@ Details from the specification:
 - Two listening sources (proposal): live inputs, and recorded files.
 - The setting names `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
   `MEDIAMTX_API_URL`, `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
-  `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN` are a proposal in the specification. Of these, the
-  three ports and `PREVIEW_PATH_PREFIX` are parsed with defaults 8974, 8619, 8219 and
-  `stack/audio-recorder` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available); they differ from those of aPlay and the mixer. The rest is
-  **not implemented**.
+  `MEDIAMTX_ICE_UDP_PORT`, `MEDIAMTX_BIN` are a proposal in the specification and are read by
+  the code. The three ports and `PREVIEW_PATH_PREFIX` default to 8974, 8619, 8219 and
+  `stack/audio-recorder` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available); they differ from those of aPlay and the mixer.
+  `MEDIAMTX_API_URL` is read but not used yet.
 - On the platform the recorder uses the shared MediaMTX of the stack like aPlay (RTSP 8554,
   WHEP 8889, ICE UDP 8189 as platform values; API on localhost 9997). Only
   `PREVIEW_PATH_PREFIX` separates the programs. The built-in MediaMTX ports apply only in
@@ -159,8 +159,17 @@ Details from the specification:
   (`POST /api/v1/whep/<path>`; 404 until the stream exists, 503 without MediaMTX). UDP ICE
   does not pass through the ingress. MXL needs no port, only paths.
 - Open: ICE port and TURN, a shared crate with aPlay.
-- The downmix is configurable by preset through `GET /downmix`, `PUT /downmix`,
-  `DELETE /downmix` and `GET /downmix/reference`. Path prefix and authentication: `TODO_`.
+- The downmix is configurable by preset through `GET /api/v1/downmix`, `PUT`, `DELETE` and
+  `GET /api/v1/downmix/reference`. Authentication: `TODO_`.
+
+How it is built (SPECIFICATION.md 8.1.2): a session thread per browser session is a consumer of
+the engine's rings, like the writer thread (`Engine::tap`). The real-time reader threads are not
+involved: no lock, no allocation on their path. The session thread mixes 10 ms blocks about
+20 ms behind the ring head, encodes Opus, and sends over RTSP (interleaved RTP over TCP) to
+MediaMTX; when MediaMTX is away it retries every second. Without `PREVIEW_PUBLISH_URL` the
+recorder supervises its own MediaMTX child process (`monitor/mediamtx.rs`). Code in
+`crates/arec-core/src/monitor/`: `downmix.rs` (preset, BS.775), `mix.rs` (mix and limiter),
+`session.rs` (thread), `rtsp.rs`, `mediamtx.rs`, `mod.rs` (sessions, WHEP proxy).
 
 ## NMOS and MXL (receiver half implemented, milestone 2)
 

@@ -13,13 +13,15 @@ rust-version = "1.97"
 arec-core = { path = "crates/arec-core", version = "0.1.0" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs", "process"] }
 serde_json = "1"
 tower = { version = "0.5", features = ["util"] }
 libc = "0.2"
 # Official MXL Rust bindings at the platform pin (release/v1.1 218ddaa). libmxl itself is
 # loaded at run time (feature mxl-not-built), so building needs no libmxl.
 mxl = { git = "https://github.com/dmf-mxl/mxl", rev = "218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7", features = ["mxl-not-built"] }
+# libopus (BSD-3-Clause) is built from source by opusic-sys (needs cmake and a C compiler).
+opus = "0.4"
 hound = "3.5"
 tempfile = "3"
 mxl-nmos = { git = "https://github.com/LeeO86/mxl-nmos", tag = "v0.1.2" }

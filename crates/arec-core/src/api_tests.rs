@@ -40,6 +40,15 @@ fn settings(dir: &std::path::Path) -> Settings {
 }
 
 fn settings_with_token(dir: &std::path::Path, token: Option<&str>) -> Settings {
+    settings_full(dir, token, &[])
+}
+
+/// The settings of the tests plus `extra` environment values.
+fn settings_with(dir: &std::path::Path, extra: &[(&str, &str)]) -> Settings {
+    settings_full(dir, None, extra)
+}
+
+fn settings_full(dir: &std::path::Path, token: Option<&str>, extra: &[(&str, &str)]) -> Settings {
     let m: HashMap<String, String> = [
         ("STATE_DIR", dir.join("state")),
         ("LIBRARY_DIR", dir.join("library")),
@@ -51,6 +60,7 @@ fn settings_with_token(dir: &std::path::Path, token: Option<&str>) -> Settings {
         ("NMOS_SEED".to_string(), "api-test".to_string()),
     ])
     .chain(token.map(|t| ("API_TOKEN".to_string(), t.to_string())))
+    .chain(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())))
     .collect();
     Settings::from_sources(move |k| m.get(k).cloned(), None).unwrap()
 }
@@ -66,6 +76,13 @@ fn loaded() -> MxlState {
 impl Rig {
     async fn new() -> Rig {
         Self::with(tempfile::tempdir().unwrap(), loaded()).await
+    }
+
+    /// With extra settings (the monitoring URLs).
+    async fn with_env(extra: &[(&str, &str)]) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = settings_with(dir.path(), extra);
+        Self::with_cfg(dir, cfg, loaded()).await
     }
 
     /// A rig whose API demands `TOKEN`.
@@ -1306,6 +1323,454 @@ async fn shutdown_closes_the_running_take() {
     let wav = hound::WavReader::open(r.library().join("run").join("in-1_01.wav")).unwrap();
     assert!(wav.len() > 10_000);
     assert_eq!(r.rec.recording(), None);
+}
+
+// ---- monitoring (SPECIFICATION.md 8.1.2) ----------------------------------------------
+
+use crate::monitor::tests::{amplitude, decode, FakeRtsp};
+
+async fn put_monitor(r: &Rig, session: &str, body: Value) -> (u16, Value) {
+    r.send(
+        reqwest::Method::PUT,
+        &format!("/api/v1/monitor/{session}"),
+        Some(body),
+    )
+    .await
+}
+
+async fn wait_packets(rtsp: &FakeRtsp, n: usize) {
+    until("packets", || async { rtsp.packets() >= n }).await;
+}
+
+#[tokio::test]
+async fn the_monitor_streams_the_selection_and_describes_it() {
+    let rtsp = FakeRtsp::start();
+    let url = rtsp.url();
+    let r = Rig::with_env(&[("PREVIEW_PUBLISH_URL", &url)]).await;
+    let a = r.new_input().await;
+    r.connect(&a, 6).await;
+
+    let (st, v) = r.get("/api/v1/monitor").await;
+    assert_eq!(st, 200);
+    assert_eq!(v["available"], true, "a shared MediaMTX is not checked");
+    assert_eq!(v["mediamtx"]["builtin"], false);
+    assert_eq!(v["whep"], false, "no PREVIEW_WHEP_URL");
+    assert_eq!(v["maxSessions"], 8);
+    assert_eq!(v["sessions"], json!([]));
+
+    // the whole 5.1 block and the LFE alone
+    let (st, v) = put_monitor(
+        &r,
+        "s1",
+        json!({"select": [{"input": a}, {"input": a, "channel": 4}]}),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["session"], "s1");
+    assert_eq!(v["path"], "stack/audio-recorder/s1");
+    assert_eq!(v["whepUrl"], "/api/v1/whep/stack/audio-recorder/s1");
+    assert_eq!(v["keepaliveSeconds"], 15);
+    assert_eq!(v["downmix"], true);
+    assert_eq!(
+        v["selection"],
+        json!([
+            {"input": "in-1", "channel": null, "connected": true, "channels": 6,
+             "format": "5.1", "mode": "downmix"},
+            {"input": "in-1", "channel": 4, "connected": true, "channels": 6,
+             "format": "5.1", "mode": "channel"},
+        ])
+    );
+    wait_packets(&rtsp, 40).await;
+    until("playing", || async {
+        r.get("/api/v1/monitor/s1").await.1["state"] == "playing"
+    })
+    .await;
+    let (_, v) = r.get("/api/v1/monitor").await;
+    assert_eq!(
+        v["sessions"],
+        json!([{"session": "s1", "state": "playing"}])
+    );
+    assert!(r
+        .rec
+        .render_metrics()
+        .contains("mxl_recorder_monitor_sessions 1\n"));
+
+    // the LFE (4 kHz, 0.125) is heard alone; the downmix leaves it out
+    let pcm = decode(&rtsp, 10);
+    let lfe = amplitude(&pcm, 0, 4000.0);
+    assert!((lfe - 0.125).abs() < 0.03, "{lfe}");
+
+    // keepalive and stop
+    let (st, _) = r.post("/api/v1/monitor/s1/keepalive", json!({})).await;
+    assert_eq!(st, 204);
+    let (st, _) = r.delete("/api/v1/monitor/s1").await;
+    assert_eq!(st, 204);
+    for (m, path) in [
+        (reqwest::Method::GET, "/api/v1/monitor/s1"),
+        (reqwest::Method::DELETE, "/api/v1/monitor/s1"),
+        (reqwest::Method::POST, "/api/v1/monitor/s1/keepalive"),
+    ] {
+        let (st, v) = r.send(m, path, None).await;
+        assert_eq!(
+            (st, &v["error"]["code"]),
+            (404, &json!("not_found")),
+            "{path}"
+        );
+    }
+    assert_eq!(r.rec.monitor().session_count(), 0);
+}
+
+#[tokio::test]
+async fn monitor_requests_are_checked() {
+    let r = Rig::with_env(&[("PREVIEW_PUBLISH_URL", "rtsp://127.0.0.1:9")]).await;
+    let a = r.new_input().await;
+    r.connect(&a, 6).await;
+    let b = r.new_input().await;
+    r.connect(&b, 5).await;
+    let code = |v: &Value| v["error"]["code"].as_str().unwrap_or("").to_string();
+
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": "in-99"}]})).await;
+    assert_eq!((st, code(&v).as_str()), (404, "not_found"));
+    let (st, v) = put_monitor(&r, "Bad_Id", json!({"select": [{"input": a}]})).await;
+    assert_eq!((st, code(&v).as_str()), (400, "invalid_request"));
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": a, "channel": 7}]})).await;
+    assert_eq!((st, code(&v).as_str()), (400, "invalid_request"));
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": a, "channel": 0}]})).await;
+    assert_eq!((st, code(&v).as_str()), (400, "invalid_request"));
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": a, "extra": 1}]})).await;
+    assert_eq!((st, code(&v).as_str()), (400, "invalid_request"));
+    let (st, v) = put_monitor(&r, "s1", json!({"channels": []})).await;
+    assert_eq!((st, code(&v).as_str()), (400, "invalid_request"));
+    // five channels have no downmix layout
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": b}]})).await;
+    assert_eq!((st, code(&v).as_str()), (400, "unsupported_format"));
+    // an empty selection ends the session
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": a}]})).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = put_monitor(&r, "s1", json!({"select": []})).await;
+    assert_eq!((st, &v["state"]), (200, &json!("stopped")));
+    assert_eq!(r.get("/api/v1/monitor/s1").await.0, 404);
+    // the limit
+    for i in 0..8 {
+        let (st, _) = put_monitor(&r, &format!("s{i}"), json!({"select": [{"input": a}]})).await;
+        assert_eq!(st, 200);
+    }
+    let (st, v) = put_monitor(&r, "s8", json!({"select": [{"input": a}]})).await;
+    assert_eq!((st, code(&v).as_str()), (409, "monitor_limit"));
+}
+
+#[tokio::test]
+async fn shutdown_stops_the_monitor_sessions_and_refuses_new_ones() {
+    let rtsp = FakeRtsp::start();
+    let url = rtsp.url();
+    let r = Rig::with_env(&[("PREVIEW_PUBLISH_URL", &url)]).await;
+    let a = r.new_input().await;
+    r.connect(&a, 2).await;
+    let (st, _) = put_monitor(&r, "s1", json!({"select": [{"input": a}]})).await;
+    assert_eq!(st, 200);
+    wait_packets(&rtsp, 5).await;
+    r.rec.begin_shutdown();
+    assert_eq!(r.rec.monitor().session_count(), 0);
+    let (st, v) = put_monitor(&r, "s2", json!({"select": [{"input": a}]})).await;
+    assert_eq!((st, &v["error"]["code"]), (503, &json!("shutting_down")));
+    let (st, v) = r
+        .send(reqwest::Method::PUT, "/api/v1/downmix", Some(json!({})))
+        .await;
+    assert_eq!((st, &v["error"]["code"]), (503, &json!("shutting_down")));
+}
+
+#[tokio::test]
+async fn the_downmix_preset_is_served_saved_and_reset() {
+    let r = Rig::new().await;
+    let (st, reference) = r.get("/api/v1/downmix/reference").await;
+    assert_eq!(st, 200);
+    assert_eq!(reference["id"], "reference");
+    let five_one = reference["matrices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["from"] == "5.1")
+        .unwrap();
+    // L row: L 0 dB, R -inf, C -3 dB, LFE -inf, Ls -3 dB, Rs -inf
+    let row = five_one["gains_db"][0].as_array().unwrap();
+    assert_eq!(row[0], json!(0.0));
+    assert_eq!(row[1], json!("-inf"));
+    assert!((row[2].as_f64().unwrap() + 3.0103).abs() < 1e-3);
+    assert_eq!(row[3], json!("-inf"), "LFE left out");
+    assert!((row[4].as_f64().unwrap() + 3.0103).abs() < 1e-3);
+    assert_eq!(r.get("/api/v1/downmix").await.1, reference, "the default");
+
+    // refused: wrong shape, too loud, unknown format
+    for bad in [
+        json!({"matrices": [{"from": "5.1", "to": "stereo", "gains_db": [[0.0], [0.0]]}]}),
+        json!({"matrices": [{"from": "mono", "to": "stereo", "gains_db": [[25.0], [0.0]]}]}),
+        json!({"matrices": [{"from": "9.9", "to": "stereo", "gains_db": [[0.0], [0.0]]}]}),
+    ] {
+        let (st, v) = r
+            .send(reqwest::Method::PUT, "/api/v1/downmix", Some(bad))
+            .await;
+        assert_eq!((st, &v["error"]["code"]), (400, &json!("invalid_request")));
+    }
+    let (_, still) = r.get("/api/v1/downmix").await;
+    assert_eq!(still, reference, "a refused preset changes nothing");
+
+    let mut preset = reference.clone();
+    preset["id"] = json!("mine");
+    for m in preset["matrices"].as_array_mut().unwrap() {
+        if m["from"] == "5.1" {
+            m["gains_db"][0][2] = json!("-inf");
+        }
+    }
+    let (st, v) = r
+        .send(
+            reqwest::Method::PUT,
+            "/api/v1/downmix",
+            Some(preset.clone()),
+        )
+        .await;
+    assert_eq!((st, &v["id"]), (200, &json!("mine")));
+    assert_eq!(r.get("/api/v1/downmix").await.1, preset);
+
+    // the mixer's whole settings are accepted, too
+    let whole = json!({"presets": [preset.clone()], "settings": {"downmix_set": "mine"}});
+    let (st, _) = r
+        .send(reqwest::Method::PUT, "/api/v1/downmix", Some(whole))
+        .await;
+    assert_eq!(st, 200);
+
+    // a new process on the same STATE_DIR has it
+    let Rig { dir, rec, .. } = r;
+    drop(rec);
+    let again = Rig::with(dir, loaded()).await;
+    assert_eq!(again.get("/api/v1/downmix").await.1, preset);
+    let (st, back) = again.delete("/api/v1/downmix").await;
+    assert_eq!(st, 200);
+    assert_eq!(back, reference);
+    assert_eq!(again.get("/api/v1/downmix").await.1, reference);
+    assert!(!again.dir.path().join("state").join("downmix.json").exists());
+}
+
+/// A stand-in for the WHEP endpoint of MediaMTX: `ok` answers 201 with the offer reversed,
+/// anything else 404.
+async fn fake_whep() -> String {
+    use axum::body::Bytes;
+    use axum::http::{header, HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    let app = axum::Router::new().route(
+        "/{*rest}",
+        axum::routing::post(
+            |axum::extract::Path(rest): axum::extract::Path<String>,
+             headers: HeaderMap,
+             body: Bytes| async move {
+                let ct = headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                if rest == "stack/audio-recorder/ok/whep" && ct == "application/sdp" {
+                    let mut answer = body.to_vec();
+                    answer.reverse();
+                    (
+                        StatusCode::CREATED,
+                        [(header::CONTENT_TYPE, "application/sdp")],
+                        answer,
+                    )
+                        .into_response()
+                } else {
+                    (StatusCode::NOT_FOUND, "no stream").into_response()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+async fn whep(r: &Rig, path: &str, body: &[u8]) -> (u16, Option<String>, Vec<u8>) {
+    let resp = r
+        .http
+        .post(r.url(&format!("/api/v1/whep/{path}")))
+        .header("content-type", "application/sdp")
+        .body(body.to_vec())
+        .send()
+        .await
+        .unwrap();
+    let st = resp.status().as_u16();
+    let ct = resp
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_string());
+    (st, ct, resp.bytes().await.unwrap().to_vec())
+}
+
+#[tokio::test]
+async fn whep_is_passed_on_with_status_type_and_body() {
+    let base = fake_whep().await;
+    let r = Rig::with_env(&[
+        ("PREVIEW_PUBLISH_URL", "rtsp://127.0.0.1:9"),
+        ("PREVIEW_WHEP_URL", &base),
+    ])
+    .await;
+    let (st, ct, body) = whep(&r, "stack/audio-recorder/ok", b"offer").await;
+    assert_eq!(st, 201);
+    assert_eq!(ct.as_deref(), Some("application/sdp"));
+    assert_eq!(body, b"reffo");
+    // a stream that is not there yet: MediaMTX says 404, the browser retries
+    let (st, _, body) = whep(&r, "stack/audio-recorder/later", b"offer").await;
+    assert_eq!((st, body.as_slice()), (404, b"no stream".as_slice()));
+    // not a path of this recorder
+    let (st, _, _) = whep(&r, "other/ok", b"offer").await;
+    assert_eq!(st, 404);
+    let (st, _, _) = whep(&r, "stack/audio-recorder", b"offer").await;
+    assert_eq!(st, 404);
+    // unclean paths and big bodies
+    // (an HTTP client cleans `..` itself, so this goes to the command directly)
+    let e = r
+        .rec
+        .whep(
+            "stack/audio-recorder/../ok",
+            "application/sdp",
+            b"x".to_vec(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.status.as_u16(), 400);
+    let (st, _, _) = whep(&r, "stack/audio-recorder/a%20b", b"offer").await;
+    assert_eq!(st, 400);
+    let big = vec![b'x'; 64 * 1024 + 1];
+    let (st, _, _) = whep(&r, "stack/audio-recorder/ok", &big).await;
+    assert_eq!(st, 400);
+    // only POST
+    let (st, _) = r.get("/api/v1/whep/stack/audio-recorder/ok").await;
+    assert_eq!(st, 405);
+}
+
+#[tokio::test]
+async fn whep_without_mediamtx_is_503() {
+    // a shared MediaMTX without a WHEP address
+    let r = Rig::with_env(&[("PREVIEW_PUBLISH_URL", "rtsp://127.0.0.1:9")]).await;
+    assert_eq!(whep(&r, "stack/audio-recorder/ok", b"offer").await.0, 503);
+    // a WHEP address where nothing listens
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+    };
+    let r = Rig::with_env(&[
+        ("PREVIEW_PUBLISH_URL", "rtsp://127.0.0.1:9"),
+        ("PREVIEW_WHEP_URL", &dead),
+    ])
+    .await;
+    assert_eq!(whep(&r, "stack/audio-recorder/ok", b"offer").await.0, 503);
+    // the built-in MediaMTX that is not running: its WHEP port answers nothing
+    let free = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port().to_string()
+    };
+    let r = Rig::with_env(&[("MEDIAMTX_WHEP_PORT", &free)]).await;
+    assert_eq!(whep(&r, "stack/audio-recorder/ok", b"offer").await.0, 503);
+    let (_, v) = r.get("/api/v1/monitor").await;
+    assert_eq!(v["available"], false);
+    assert_eq!(v["mediamtx"]["builtin"], true);
+    assert_eq!(v["whep"], true);
+}
+
+#[tokio::test]
+async fn metrics_name_the_monitor_and_the_built_in_mediamtx_only_when_it_is_used() {
+    let shared = Rig::with_env(&[("PREVIEW_PUBLISH_URL", "rtsp://127.0.0.1:9")]).await;
+    let m = shared.rec.render_metrics();
+    assert!(m.contains("mxl_recorder_monitor_sessions 0\n"));
+    assert!(m.contains("mxl_recorder_monitor_dropped_frames_total 0\n"));
+    assert!(!m.contains("mediamtx"));
+    let builtin = Rig::new().await;
+    let m = builtin.rec.render_metrics();
+    assert!(m.contains("mxl_recorder_mediamtx_running 0\n"));
+    assert!(m.contains("mxl_recorder_mediamtx_restarts_total 0\n"));
+    assert!(m
+        .lines()
+        .filter(|l| !l.is_empty())
+        .all(|l| l.starts_with("# ") || l.starts_with("mxl_recorder_")));
+}
+
+/// With a real MediaMTX (only when `MEDIAMTX_BIN` names it, like the libmxl tests need
+/// `MXL_LIB_PATH`): the recorder runs it as its child, a session publishes to it over RTSP, and
+/// a WHEP offer through the web port is answered with an SDP that offers Opus.
+#[tokio::test]
+async fn a_real_mediamtx_takes_the_stream_and_answers_whep() {
+    let Some(bin) = std::env::var_os("MEDIAMTX_BIN") else {
+        eprintln!("MEDIAMTX_BIN is not set: skipped");
+        return;
+    };
+    let free_tcp = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port().to_string()
+    };
+    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let (rtsp_port, whep_port) = (free_tcp(), free_tcp());
+    let bin = bin.to_str().unwrap().to_string();
+    let r = Rig::with_env(&[
+        ("MEDIAMTX_BIN", &bin),
+        ("MEDIAMTX_RTSP_PORT", &rtsp_port),
+        ("MEDIAMTX_WHEP_PORT", &whep_port),
+        ("MEDIAMTX_ICE_UDP_PORT", &free_udp),
+    ])
+    .await;
+    r.rec.start_mediamtx().unwrap();
+    until("MediaMTX is up", || async {
+        r.get("/api/v1/monitor").await.1["available"] == true
+            && std::net::TcpStream::connect(format!("127.0.0.1:{rtsp_port}")).is_ok()
+            && std::net::TcpStream::connect(format!("127.0.0.1:{whep_port}")).is_ok()
+    })
+    .await;
+
+    let offer = "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n\
+        a=group:BUNDLE 0\r\na=msid-semantic: WMS\r\n\
+        m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\na=rtcp:9 IN IP4 0.0.0.0\r\n\
+        a=ice-ufrag:abcd\r\na=ice-pwd:0123456789012345678901\r\na=ice-options:trickle\r\n\
+        a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF\r\n\
+        a=setup:actpass\r\na=mid:0\r\na=recvonly\r\na=rtcp-mux\r\n\
+        a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n";
+    // no stream yet: MediaMTX answers 404 through our proxy
+    let (st, _, _) = whep(&r, "stack/audio-recorder/s1", offer.as_bytes()).await;
+    assert_eq!(st, 404);
+
+    let a = r.new_input().await;
+    r.connect(&a, 2).await;
+    let (st, v) = put_monitor(&r, "s1", json!({"select": [{"input": a}]})).await;
+    assert_eq!(st, 200, "{v}");
+    until("published", || async {
+        r.get("/api/v1/monitor/s1").await.1["state"] == "playing"
+    })
+    .await;
+    let mut answer = (0, None, Vec::new());
+    for _ in 0..50 {
+        answer = whep(&r, "stack/audio-recorder/s1", offer.as_bytes()).await;
+        if answer.0 != 404 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let text = String::from_utf8_lossy(&answer.2).to_string();
+    assert_eq!(answer.0, 201, "{text}");
+    assert_eq!(answer.1.as_deref(), Some("application/sdp"));
+    assert!(
+        text.starts_with("v=0") && text.contains("opus/48000/2"),
+        "{text}"
+    );
+
+    r.rec.begin_shutdown();
+    let child = r.rec.monitor().child().clone();
+    r.rec.shutdown(Duration::from_secs(5)).await;
+    assert!(
+        !child.status().running,
+        "MediaMTX stopped with the recorder"
+    );
 }
 
 // ---- Authentication (SPECIFICATION.md 14.1) -----------------------------------------------

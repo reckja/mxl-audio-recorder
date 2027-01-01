@@ -48,6 +48,16 @@ jobs:
           # API answers on the same port.
           ver="$(curl -fsS http://127.0.0.1:8210/api/v1/version)"
           grep -q '"version"' <<<"$ver"
+          # The built-in MediaMTX runs as a child process (SPECIFICATION.md 8.1.2) and the WHEP
+          # proxy reaches it: a path without a stream is 404 from MediaMTX.
+          for i in $(seq 1 15); do
+            mon="$(curl -fsS http://127.0.0.1:8210/api/v1/monitor)"
+            grep -q '"running":true' <<<"$mon" && break
+            sleep 1
+          done
+          grep -q '"builtin":true' <<<"$mon"
+          grep -q '"running":true' <<<"$mon"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/sdp' --data x http://127.0.0.1:8210/api/v1/whep/stack/audio-recorder/none)" = 404
           # Unknown API paths are JSON 404, not the UI.
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8210/api/nothing)" = 404
   web:
