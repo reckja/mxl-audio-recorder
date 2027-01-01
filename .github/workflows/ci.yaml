@@ -42,9 +42,12 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8210/livez
           # UI on the web port: HTML with a title.
-          curl -fsS http://127.0.0.1:8210/ | grep -q '<title>'
+          # (into a variable: grep -q closing the pipe early would fail curl under pipefail)
+          page="$(curl -fsS http://127.0.0.1:8210/)"
+          grep -q '<title>' <<<"$page"
           # API answers on the same port.
-          curl -fsS http://127.0.0.1:8210/api/v1/version | grep -q '"version"'
+          ver="$(curl -fsS http://127.0.0.1:8210/api/v1/version)"
+          grep -q '"version"' <<<"$ver"
           # Unknown API paths are JSON 404, not the UI.
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8210/api/nothing)" = 404
   web:
