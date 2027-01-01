@@ -24,6 +24,9 @@ fn bin() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_arec"));
     c.env_clear().stdout(Stdio::null()).stderr(Stdio::piped());
     c.env("STATE_DIR", state_dir());
+    // The default `/data/library` does not exist (or is not writable) on a developer or
+    // CI machine, and `/readyz` needs a writable library.
+    c.env("LIBRARY_DIR", state_dir());
     c.env("NMOS_PORT", free_port().to_string());
     // The tests run without libmxl (CI has none): the engine is switched off, which is
     // not a readiness condition (SPECIFICATION 12.1).
