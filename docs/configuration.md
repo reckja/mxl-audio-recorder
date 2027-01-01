@@ -70,7 +70,7 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 | `MXL_CLEANUP_ON_EXIT` | `false` | boolean as above | Parsed only |
 | `SHUTDOWN_TIMEOUT_S` | `10` | integer, at least 1 | Time allowed for draining connections after SIGTERM |
 | `RECORDER_RT_PRIORITY` | `off` | `off` or integer 1 to 49 | SCHED_FIFO priority of the reader threads; without the right (`cap_sys_nice+p`) a warning and SCHED_OTHER. Shown as `mxl_recorder_realtime` |
-| `API_TOKEN` | not set | text | Read, **not yet checked**: the API is open (`TODO_` method). **Never logged** (printed as `<redacted>`) |
+| `API_TOKEN` | not set | 16 to 128 characters of `A-Z a-z 0-9 - . _ ~` (proposal, specification 14.1) | Set: `/api/v1` (REST and WebSocket) needs the token, see [api.md](api.md#authentication). Not set: the API is open and the start logs a warning. Wrong format: exit 78 (the message names the key and the reason, never the value). **Never logged** (printed as `<redacted>`) |
 | `WEB_ROOT` | not set (proposal, specification 12.6); `/app/web` in the container image | text, a directory | Directory of the built web UI (`web/dist`). Served on `WEB_PORT`, see "Web UI" below. Not set or empty: no UI. A missing directory or one without `index.html` is not an error: a warning at start, no UI, `/readyz` unaffected |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` | text (not validated yet) | Parsed only. Planned: CSP `frame-ancestors` |
 

@@ -59,7 +59,7 @@ spec:
             # mxl_recorder_realtime: 1 means it took effect.
             - name: RECORDER_RT_PRIORITY
               value: "off"
-            # API_TOKEN: reference a Secret, never inline.
+            # API_TOKEN: reference a Secret (secretKeyRef), never inline; unset means the API is open.
           livenessProbe:
             httpGet: { path: /livez, port: web }
           readinessProbe:

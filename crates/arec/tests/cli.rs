@@ -312,3 +312,56 @@ fn without_libmxl_the_service_runs_and_says_why() {
     sigterm(&child);
     assert_eq!(wait_exit(&mut child), Some(143));
 }
+
+const TOKEN: &str = "cli-test-token-0123456789";
+
+#[test]
+fn invalid_api_token_exits_78_without_printing_it() {
+    for bad in [
+        "too-short",
+        "has a space but is long enough",
+        "ümlaut-ümlaut-ümlaut",
+    ] {
+        let out = bin().env("API_TOKEN", bad).output().unwrap();
+        assert_eq!(out.status.code(), Some(78), "{bad}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("API_TOKEN"), "{err}");
+        assert!(!err.contains(bad), "{err}");
+    }
+}
+
+#[test]
+fn without_api_token_the_api_is_open_and_the_start_warns() {
+    let port = free_port();
+    let mut child = bin().env("WEB_PORT", port.to_string()).spawn().unwrap();
+    wait_ready(port, &mut child);
+    assert_eq!(json(port, "GET", "/api/v1/version", None).0, 200);
+    sigterm(&child);
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("API_TOKEN is not set"), "{err}");
+}
+
+#[test]
+fn with_api_token_the_api_is_closed_and_the_token_is_not_logged() {
+    let port = free_port();
+    let mut child = bin()
+        .env("WEB_PORT", port.to_string())
+        .env("API_TOKEN", TOKEN)
+        .spawn()
+        .unwrap();
+    wait_ready(port, &mut child);
+    let (code, v) = json(port, "GET", "/api/v1/version", None);
+    assert_eq!(code, 401);
+    assert_eq!(v["error"]["code"], "unauthorized");
+    assert_eq!(json(port, "POST", "/api/v1/inputs", Some("{}")).0, 401);
+    // The probes stay open.
+    assert!(http_get(port, "/livez")
+        .unwrap()
+        .starts_with("HTTP/1.1 200"));
+    sigterm(&child);
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("API authentication is on"), "{err}");
+    assert!(!err.contains(TOKEN), "{err}");
+}

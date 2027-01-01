@@ -620,7 +620,7 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | MXL_CLEANUP_ON_EXIT | false |
 | SHUTDOWN_TIMEOUT_S | 10 (mindestens 1) |
 | RECORDER_RT_PRIORITY | off (max. 49) |
-| API_TOKEN | nicht gesetzt; DARF NIE geloggt werden |
+| API_TOKEN | nicht gesetzt (API offen, Warnung beim Start). Gesetzt: MUSS 16 bis 128 Zeichen aus `A-Z a-z 0-9 - . _ ~` sein, sonst Exit 78 (Meldung nennt Schlüssel und Grund, nie den Wert; 14.1). DARF NIE geloggt werden |
 | WIDGET_FRAME_ANCESTORS | 'self' |
 | WEB_ROOT | nicht gesetzt (Vorschlag, 12.6): Verzeichnis der gebauten Web-Oberfläche (`index.html` und Dateien); im Container-Image `/app/web`. Leer oder nicht gesetzt: keine Auslieferung der Oberfläche. Ein Verzeichnis ohne `index.html` (oder das nicht existiert) ist kein Fehler (Warnung beim Start) |
 
@@ -693,8 +693,10 @@ Allgemein:
   `recording`, `already_recording`, `not_recording`, `nothing_armed`, `take_exists`,
   `take_running`), 503 `engine_unavailable` (libmxl nicht geladen) oder `shutting_down`, 500
   `internal`. Das Wort hinter `message` ist nicht stabil; maschinenlesbar ist `code`.
-- **Authentisierung: `TODO_`** (Verfahren offen, 12.4). `API_TOKEN` wird gelesen, aber in
-  Milestone 3 noch nicht geprüft; die API ist offen.
+- **Authentisierung (Vorschlag, 14.1):** Ist `API_TOKEN` gesetzt, verlangt jede Anfrage an
+  `/api/v1/...` (auch unbekannte Pfade und der WebSocket) ein gültiges Token, sonst 401 mit
+  `{"error":{"code":"unauthorized","message":"..."}}` und `WWW-Authenticate: Bearer`. Ist
+  `API_TOKEN` nicht gesetzt, ist die API offen.
 - Anfragen, die den Zustand ändern, antworten 503 `shutting_down`, sobald das Beenden läuft.
 
 | Methode und Pfad | Wirkung |
@@ -771,6 +773,11 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 
 - Die Pegel von 8.1 (10 Hz) gelten für das Mithören; für die Meter der Oberfläche gilt hier 20 Hz
   (Auftrag Milestone 3, `TODO_` bestätigen).
+- **Authentisierung** (14.1): Ist `API_TOKEN` gesetzt, prüft der Server das Token vor dem
+  Upgrade; ohne gültiges Token antwortet er 401 (kein WebSocket). Ein Browser kann beim
+  `WebSocket`-Konstruktor keine Header setzen; darum gilt zusätzlich die Variante
+  `Sec-WebSocket-Protocol` (14.1). Der Server wählt als Unterprotokoll immer `arec.v1`,
+  das Token wird nie zurückgegeben.
 - **Die Engine wartet nie auf Clients.** Ein Abtast-Thread liest Pegel und Status und legt sie in
   einen beschränkten Broadcast-Puffer (256 Nachrichten). Ein Client, der zurückfällt (Puffer
   überlaufen) oder dessen Schreiben länger als 5 s dauert, wird getrennt; er holt sich beim
@@ -778,7 +785,9 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 
 ### 12.4 Offen und Vorschlag
 
-- Authentisierung über `API_TOKEN` (Verfahren `TODO_`), CORS, Begrenzung der Clients.
+- Authentisierung über `API_TOKEN`: Vorschlag in 14.1. Offen bleiben CORS (nicht nötig, solange die
+  Oberfläche vom selben Port kommt, 12.6), Begrenzung der Clients, Ratenbegrenzung
+  fehlgeschlagener Versuche, mehrere Tokens und Rollen.
 - Gruppen, Clips, Marker, Edit-Liste, Export, Formatwahl für nicht verbundene Slots, Mithören
   (`/downmix`, WHEP) und Timecode: spätere Milestones.
 - Einbettung als Widget nur gemäss `WIDGET_FRAME_ANCESTORS`.
@@ -903,6 +912,50 @@ Oberfläche und API denselben Ursprung haben (kein CORS).
 
 - Container läuft als Nicht-Root (uid/gid 1000).
 - Keine Geheimnisse in Logs oder Metriken.
+
+### 14.1 Authentisierung der HTTP-Schnittstelle (Vorschlag)
+
+Einfaches gemeinsames Geheimnis (ein Token für alle Clients). Es schützt vor zufälligem und
+unbefugtem Zugriff im Netz; es ersetzt kein TLS. **Ohne TLS (Reverse-Proxy) ist das Token im
+Netz mitlesbar**; `WEB_PORT` nie ungeschützt in untrusted Netze stellen.
+
+- **Einstellung:** `API_TOKEN` (11). Nicht gesetzt: keine Prüfung, die API ist offen; der
+  Dienst schreibt beim Start eine Warnung ins Log (ohne Wert). Gesetzt: 16 bis 128 Zeichen aus
+  `A-Z a-z 0-9 - . _ ~` (Vorschlag: zufällig erzeugt, z. B. 32 Zeichen). Das Alphabet gilt,
+  damit das Token ohne Kodierung in HTTP-Header und Unterprotokoll passt. Zu kurz, zu lang
+  oder ein anderes Zeichen: Exit 78; die Meldung nennt `API_TOKEN` und den Grund, nie den Wert.
+- **Geschützt:** alles unter `/api/v1/` (REST, unbekannte Pfade und `/api/v1/ws`), bei jeder
+  Methode. Die Prüfung läuft vor Routing und Handler: ohne gültiges Token ändert keine Anfrage
+  etwas, und auch 404 und 405 verraten nichts.
+- **Nicht geschützt (Begründung):**
+  - `/livez` und `/readyz`: Kubernetes-Probes und Compose-Healthchecks können keine Header
+    setzen; sie enthalten nur ok oder den Bereitschaftsgrund.
+  - `/metrics`: Prometheus-Scraper laufen meist ohne Token; die Metriken enthalten keine
+    Geheimnisse (oben), wohl aber Betriebszahlen. Schutz gehört ins Netz (Vorschlag: Zugriff
+    auf `/metrics` am Reverse-Proxy oder per Netzrichtlinie einschränken). Offen: Token-Pflicht
+    für `/metrics` per eigener Einstellung (`TODO_`).
+  - `GET /` und die statischen Dateien der Oberfläche (12.6): die Oberfläche muss ladbar sein,
+    um das Token abzufragen. Sie enthält keine Betriebsdaten.
+- **Übergabe des Tokens (zwei Wege, Header hat Vorrang):**
+  1. `Authorization: Bearer <token>` (Schema ohne Beachtung der Gross-/Kleinschreibung) für
+     REST und für WebSocket-Clients, die Header setzen können.
+  2. **Nur WebSocket, Browser:** `Sec-WebSocket-Protocol: arec.v1, arec.token.<token>`
+     (im Browser `new WebSocket(url, ["arec.v1", "arec.token." + token])`). Der Server
+     wählt `arec.v1` und gibt das Token nicht zurück. Das Token steht **nicht in der URL**: Eine
+     Query (`?token=`) wird bewusst nicht unterstützt, weil URLs in Zugriffslogs von
+     Reverse-Proxys, im Browserverlauf und in Referer-Headern landen.
+  Ist ein Weg vorhanden, aber ungültig, gilt die Anfrage als nicht authentisiert (kein
+  Rückgriff auf den anderen Weg).
+- **Oberfläche (für den späteren UI-Teil):** Die Oberfläche fragt das Token beim ersten 401
+  vom Nutzer ab, schickt es bei `fetch` als `Authorization: Bearer` und beim WebSocket als
+  Unterprotokoll. Sie hält es nur im Speicher oder in `sessionStorage`, nie in der URL, und
+  zeigt bei erneutem 401 die Abfrage wieder.
+- **Vergleich:** in konstanter Zeit (kein Abbruch beim ersten abweichenden Byte); die Länge
+  des Tokens ist nicht geheim.
+- **Antwort bei Fehlen oder Fehler:** 401, `{"error":{"code":"unauthorized","message":"..."}}`,
+  `WWW-Authenticate: Bearer`. Die Meldung ist für fehlendes und falsches Token gleich. Der
+  Server loggt weder das erhaltene noch das erwartete Token noch Header; Fehlversuche werden
+  nicht in Metriken gezählt (keine neuen Metriknamen).
 - Beispiele und Doku verwenden nur example.com und 192.0.2.0/24.
 
 ## 15. Offene Punkte
@@ -925,7 +978,7 @@ Technisch offen (`TODO_`):
   abgelehnten Flows, NMOS-WebSocket auf `NMOS_PORT`+1 (`mxl-nmos` hat keinen)
 - Downmix: Preset-JSON-Aufbau und Präfix der Pfade `/downmix` (8.1), Downmix von
   Ambisonics, 4.0 Quadro im Preset
-- API (12.2, Entwurf): Authentisierung `API_TOKEN`, Namen der Metriken und Zustände (als Vorschlag
+- API (12.2, Entwurf): Bestätigung der Authentisierung (14.1), Namen der Metriken und Zustände (als Vorschlag
   umgesetzt), Standard-Takename, Modus persistent oder nicht, Dauer abgestürzter Takes
 - Überschreiben: Verhalten bei mehreren betroffenen Clips (3.3)
 - Durchschleifen: Latenz und Umschalten während der Aufnahme (3.4)

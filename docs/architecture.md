@@ -200,7 +200,8 @@ Implemented: `/livez`, `/readyz`, `/metrics` and the REST API with the WebSocket
 `/api/v1` on the web port (milestone 3, draft in specification 12.2 and 12.3, see
 [api.md](api.md)). Planned: widgets, config export and import
 (`GET/POST /api/v1/config/export|import`, contract rule V10). Authentication through
-`API_TOKEN` (method `TODO_`): **the API is open today.**
+`API_TOKEN` (specification 14.1, proposal): with a token `/api/v1` needs it (Bearer header or,
+for the browser WebSocket, a sub-protocol); without one **the API is open**.
 
 ## Web UI
 
@@ -231,6 +232,6 @@ flowchart LR
 - The container runs as non-root (uid and gid 1000). The example Kubernetes manifest sets
   a read-only root file system.
 - No secrets in logs or metrics. `API_TOKEN` is never printed (the code prints
-  `<redacted>`).
+  `<redacted>`); a malformed token is refused at start without echoing it.
 - Embedding as a widget is allowed only according to `WIDGET_FRAME_ANCESTORS` (not
   implemented yet).
