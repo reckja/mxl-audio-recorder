@@ -5,6 +5,18 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (web UI delivery and platform test, backend and container only)
+- The backend serves the built web UI on `WEB_PORT`: `GET /`, static files and an
+  `index.html` fallback for paths without extension; probes, metrics and `/api` win, unknown
+  paths below `/api` are JSON 404. New setting `WEB_ROOT` (proposal, SPECIFICATION.md 12.6;
+  not set: no UI, missing directory: warning only). Safe path resolution, content types,
+  `index.html` not cached. tokio feature `fs`; no new crates.
+- Container image: extra `node:22` build stage (`npm ci`, `npm run build` in `web/`), UI in
+  `/app/web`, `WEB_ROOT=/app/web`. The CI `image` job starts the container and checks `GET /`
+  (HTML with `<title>`), `/api/v1/version` and the JSON 404 below `/api`.
+- `deploy/k8s/deployment.yaml` with the environment variables for a platform test,
+  `deploy/compose.example.yaml`, and `docs/platform-test.md` (first test on the platform).
+
 ### Added (milestone 3: API and WebSocket, backend only)
 - The recording engine (milestone 1) is wired to the input registry and NMOS node (milestone 2)
   in the binary: `FlowAttach` on the engine, a real `ConnectionPolicy` (show mode, armed,

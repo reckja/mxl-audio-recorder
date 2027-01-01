@@ -6,6 +6,7 @@ use arec_core::config::Settings;
 use arec_core::control::{self, Recorder};
 use arec_core::http::{self, serve_router, AppState, Outcome};
 use arec_core::nmos;
+use arec_core::webui::{self, WebRoot};
 use arec_core::{api, exit, AppError, VERSION};
 
 const USAGE: &str = "Usage: arec [--config <file.json>] [--version] [--help]\n\
@@ -84,7 +85,23 @@ fn run() -> Result<i32, AppError> {
         let retry_task = nmos::spawn_pending_retry(nmos_node.inputs().clone());
         recorder.start_background();
         let readiness = recorder.spawn_readiness();
-        let app = http::router(state.clone()).merge(api::router(recorder.clone()));
+        // The UI router has only a fallback, so it is merged last (probes and API win).
+        let web_root = settings.web_root.as_deref().and_then(|dir| {
+            let root = WebRoot::open(dir);
+            if root.is_none() {
+                eprintln!(
+                    "arec: WEB_ROOT {} is missing or has no index.html; the web UI is not served",
+                    dir.display()
+                );
+            }
+            root
+        });
+        if let Some(r) = &web_root {
+            eprintln!("arec: serving the web UI from {}", r.dir().display());
+        }
+        let app = http::router(state.clone())
+            .merge(api::router(recorder.clone()))
+            .merge(webui::router(web_root));
         eprintln!(
             "arec {VERSION}: listening on {addr}, NMOS node {} on {nmos_addr}",
             nmos_node.node().node_id()

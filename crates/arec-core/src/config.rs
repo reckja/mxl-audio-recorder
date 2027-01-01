@@ -36,6 +36,7 @@ pub const KEYS: &[&str] = &[
     "RECORDER_RT_PRIORITY",
     "API_TOKEN",
     "WIDGET_FRAME_ANCESTORS",
+    "WEB_ROOT",
 ];
 
 /// Web port (decision by Jan, 31 Dec 2026; check against the real port overview of the stack).
@@ -140,6 +141,8 @@ pub struct Settings {
     pub recorder_rt_priority: Option<u8>,
     pub api_token: Option<Secret>,
     pub widget_frame_ancestors: String,
+    /// Directory of the built web UI (`WEB_ROOT`, proposal, SPECIFICATION.md 12.6); `None` = not served.
+    pub web_root: Option<PathBuf>,
 }
 
 impl Settings {
@@ -226,6 +229,7 @@ impl Settings {
             api_token: text(&get, "API_TOKEN")?.map(Secret),
             widget_frame_ancestors: text(&get, "WIDGET_FRAME_ANCESTORS")?
                 .unwrap_or_else(|| "'self'".into()),
+            web_root: path(&get, "WEB_ROOT")?,
         })
     }
 }
@@ -370,6 +374,17 @@ mod tests {
     }
 
     #[test]
+    fn web_root_from_env_and_file_empty_is_unset() {
+        let s = Settings::from_sources(env(&[("WEB_ROOT", "/app/web")]), None).unwrap();
+        assert_eq!(s.web_root, Some(PathBuf::from("/app/web")));
+        let f = file(&[("WEB_ROOT", "/from/file")]);
+        let s = Settings::from_sources(env(&[]), Some(&f)).unwrap();
+        assert_eq!(s.web_root, Some(PathBuf::from("/from/file")));
+        let s = Settings::from_sources(env(&[("WEB_ROOT", "")]), None).unwrap();
+        assert_eq!(s.web_root, None);
+    }
+
+    #[test]
     fn defaults() {
         let s = Settings::from_sources(env(&[]), None).unwrap();
         assert_eq!(s.state_dir, PathBuf::from("/config"));
@@ -390,6 +405,7 @@ mod tests {
         assert_eq!(s.recorder_rt_priority, None);
         assert!(s.api_token.is_none());
         assert_eq!(s.widget_frame_ancestors, "'self'");
+        assert_eq!(s.web_root, None);
     }
 
     #[test]

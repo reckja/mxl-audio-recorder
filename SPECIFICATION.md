@@ -622,6 +622,7 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | RECORDER_RT_PRIORITY | off (max. 49) |
 | API_TOKEN | nicht gesetzt; DARF NIE geloggt werden |
 | WIDGET_FRAME_ANCESTORS | 'self' |
+| WEB_ROOT | nicht gesetzt (Vorschlag, 12.6): Verzeichnis der gebauten Web-Oberfläche (`index.html` und Dateien); im Container-Image `/app/web`. Leer oder nicht gesetzt: keine Auslieferung der Oberfläche. Ein Verzeichnis ohne `index.html` (oder das nicht existiert) ist kein Fehler (Warnung beim Start) |
 
 Die übrigen WebRTC-Einstellungen (`PREVIEW_PUBLISH_URL`, `PREVIEW_WHEP_URL`,
 `MEDIAMTX_API_URL`, `MEDIAMTX_BIN`, Abschnitt 8.1) sind Vorschlag und stehen noch nicht in
@@ -791,6 +792,35 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
   Verbindungen.
 - Modus, Aufnahme und Meter sind nicht persistent. Ein laufender Take wird beim Beenden
   abgeschlossen (V8) und nach dem Neustart nicht fortgesetzt.
+
+### 12.6 Auslieferung der Web-Oberfläche (Vorschlag)
+
+Die Web-Oberfläche (13) wird vom **selben Port** ausgeliefert wie die API (`WEB_PORT`), damit
+Oberfläche und API denselben Ursprung haben (kein CORS).
+
+- Einstellung `WEB_ROOT` (11, **Vorschlag**): Verzeichnis mit dem Ergebnis von `npm run build`
+  in `web/` (`dist/`, eine einzelne `index.html` mit eingebettetem Code). Im Container-Image
+  ist es `/app/web`. Nicht gesetzt oder leer: die Oberfläche wird nicht ausgeliefert; der
+  Dienst startet trotzdem, `/livez`, `/readyz`, `/metrics` und die API sind unberührt.
+  Fehlt das Verzeichnis oder darin `index.html`, ist das kein Fehler (keine Bedingung für
+  `/readyz`, Exit 78 gibt es dafür nicht); der Dienst warnt beim Start und verhält sich wie
+  ohne `WEB_ROOT`.
+- **Vorrang**: `/livez`, `/readyz`, `/metrics` und `/api/v1/...` gelten vor allem anderen.
+  Unbekannte Pfade unter `/api` (also auch `/api` selbst und `/api/v2/...`) antworten mit
+  **404** und dem JSON-Fehlerobjekt von 12.2, nie mit `index.html`.
+- `GET /` liefert `index.html`. Andere `GET`- und `HEAD`-Pfade liefern die gleichnamige Datei
+  unter `WEB_ROOT`. Gibt es sie nicht: hat das letzte Segment eine Dateiendung, **404**;
+  sonst liefert der Dienst `index.html` (Fallback, Status 200; die Oberfläche ist eine einzelne
+  Seite).
+  Andere Methoden: 405.
+- **Pfadsicherheit**: Der Pfad wird prozent-dekodiert und in Segmente zerlegt; Segmente `..`,
+  versteckte Segmente (Anfang `.`), Rückwärtsschrägstriche, NUL und absolute Pfade werden
+  abgewiesen (404); symbolische Links, die aus `WEB_ROOT` herausführen, werden nicht
+  verfolgt (die aufgelöste Datei MUSS unter dem aufgelösten `WEB_ROOT` liegen).
+- `Content-Type` nach Dateiendung (mindestens html, js, css, json, svg, png, ico, woff2, txt,
+  map; sonst `application/octet-stream`). `index.html`: `Cache-Control: no-cache`. Andere
+  Dateien: `Cache-Control: public, max-age=3600` (Vorschlag; gehashte Dateinamen gibt die
+  einzelne `index.html` derzeit nicht her).
 
 ## 13. Web-Oberfläche
 

@@ -1,4 +1,12 @@
 # syntax=docker/dockerfile:1
+# Web UI: package files first, so the npm layer is cached while only sources change.
+FROM node:22-bookworm-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 # The mxl-sys crate generates its bindings with bindgen at build time (libclang);
@@ -27,6 +35,9 @@ RUN groupadd --gid 1000 arec \
  && mkdir -p /config /data/library \
  && chown -R 1000:1000 /config /data
 COPY --from=build /src/target/release/arec /usr/local/bin/arec
+# The built UI (single index.html); arec serves it when WEB_ROOT is set (SPECIFICATION.md 12.6).
+COPY --from=web /web/dist /app/web
+ENV WEB_ROOT=/app/web
 USER 1000:1000
 # WEB_PORT default (decision by Jan, 31 Dec 2026; check against the real port overview)
 EXPOSE 8210
