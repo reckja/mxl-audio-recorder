@@ -1,6 +1,8 @@
-export type Format = 'mono' | 'stereo' | '3.0' | '4.0' | 'amb1' | '5.1' | '7.1' | '5.1.4' | '7.1.4';
-export const FORMATS: Format[] = ['mono', 'stereo', '3.0', '4.0', 'amb1', '5.1', '7.1', '5.1.4', '7.1.4'];
-export const FORMAT_CH: Record<Format, string[]> = {
+export type StdFormat = 'mono' | 'stereo' | '3.0' | '4.0' | 'amb1' | '5.1' | '7.1' | '5.1.4' | '7.1.4';
+/** Standardformate oder ein Block "N ch" (n5, n7, n9 …) ohne Surround-Bedeutung der Kanäle */
+export type Format = StdFormat | `n${number}`;
+export const FORMATS: StdFormat[] = ['mono', 'stereo', '3.0', '4.0', 'amb1', '5.1', '7.1', '5.1.4', '7.1.4'];
+export const FORMAT_CH: Record<string, string[]> = {
   mono: ['M'],
   stereo: ['L', 'R'],
   '3.0': ['L', 'R', 'C'],
@@ -13,14 +15,27 @@ export const FORMAT_CH: Record<Format, string[]> = {
   '5.1.4': ['L', 'R', 'C', 'LFE', 'Ls', 'Rs', 'Ltf', 'Rtf', 'Ltr', 'Rtr'],
   '7.1.4': ['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs', 'Ltf', 'Rtf', 'Ltr', 'Rtr'],
 };
-export const FORMAT_LABEL: Record<Format, string> = { mono: 'Mono', stereo: 'Stereo', '3.0': '3.0', '4.0': '4.0 Quadro', amb1: '4.0 Ambisonics', '5.1': '5.1', '7.1': '7.1', '5.1.4': '5.1.4', '7.1.4': '7.1.4' };
+export const FORMAT_LABEL: Record<string, string> = { mono: 'Mono', stereo: 'Stereo', '3.0': '3.0', '4.0': '4.0 Quadro', amb1: '4.0 Ambisonics', '5.1': '5.1', '7.1': '7.1', '5.1.4': '5.1.4', '7.1.4': '7.1.4' };
+// Blöcke "N ch" für Kanalzahlen ohne Standardformat (Kanäle heißen 1 … N)
+for (let n = 5; n <= 64; n++) { if ([6, 8, 10, 12].includes(n)) continue; FORMAT_CH['n' + n] = Array.from({ length: n }, (_, i) => String(i + 1)); FORMAT_LABEL['n' + n] = `${n} ch`; }
+/** Spurformat aus der Kanalzahl einer Verbindung: 1 Mono, 2 Stereo, 3 3.0, 4 Quadro, 6 5.1, 8 7.1, 10 5.1.4, 12 7.1.4, sonst Block "N ch" (Ambisonics nur manuell) */
+export const formatForCh = (n: number): Format => ({ 1: 'mono', 2: 'stereo', 3: '3.0', 4: '4.0', 6: '5.1', 8: '7.1', 10: '5.1.4', 12: '7.1.4' } as Record<number, Format>)[n] ?? (`n${n}` as Format);
+export const isFormat = (f: unknown): f is Format => typeof f === 'string' && f in FORMAT_CH;
+/** Simulierter NMOS-Sender (IS-04), der auf einen Eingang verbunden werden kann */
+export interface Sender { id: string; name: string; ch: number; /** simuliert: verbunden, aber es liegt kein Signal an (Anzeige "kein Signal" nach ca. 2 s) */ silent?: boolean }
+export const SENDERS: Sender[] = [
+  { id: 'snd-mic', name: 'Stage Mics', ch: 8 }, { id: 'snd-pb', name: 'Playback Stereo', ch: 2 }, { id: 'snd-sur', name: 'Surround Mix', ch: 6 }, { id: 'snd-amb', name: 'Ambisonics Room', ch: 4 },
+  { id: 'snd-ic', name: 'Intercom', ch: 1, silent: true }, { id: 'snd-odd3', name: 'Odd 3 ch', ch: 3 }, { id: 'snd-odd5', name: 'Odd 5 ch', ch: 5 }, { id: 'snd-imm', name: 'Immersive Bed', ch: 12 },
+  { id: 'snd-sb1', name: 'Stagebox A', ch: 24 }, { id: 'snd-sb2', name: 'Stagebox B', ch: 32 },
+];
+export const MAX_CONN_CH = 64;
 export type Level = 'group' | 'block' | 'channel';
 export type SigKind = 'speech' | 'kick' | 'snare' | 'hat' | 'tom' | 'oh' | 'music' | 'amb' | 'play';
 
 export interface Group { id: string; name: string; color: string; collapsed: boolean }
 export interface Track {
   id: string; name: string; format: Format; groupId: string; kind: SigKind; color?: string;
-  armed: boolean; /** Durchschleifen: bei scharfer Spur geht der Eingang auf den Sender */ thru: boolean; mute: boolean; solo: boolean; monitor: boolean; expanded: boolean; input: string;
+  armed: boolean; /** Durchschleifen: bei scharfer Spur geht der Eingang auf den Sender */ thru: boolean; mute: boolean; solo: boolean; monitor: boolean; expanded: boolean; input: string; /** verbunden mit (simulierte IS-05-Verbindung); null = nichts verbunden */ conn?: Sender | null; /** Name vom Benutzer vergeben (dann übernimmt die Verbindung den Sendernamen nicht) */ nameUser?: boolean;
   /** Mock-NMOS-UUID des Receivers (Zuordnung im Namen-CSV) */ nmos: string;
   /** eingeklappt zum schmalen Streifen (nur Clip-Titel) */ folded: boolean;
   /** eigene Zeilenhöhe in px (Ziehen am unteren Rand); sonst Standard */ height?: number;
@@ -29,6 +44,7 @@ export type FadeShape = 'fast' | 'linear' | 'slow' | 'smooth';
 export const FADE_SHAPES: { id: FadeShape; label: string }[] = [{ id: 'fast', label: 'schnell' }, { id: 'linear', label: 'linear' }, { id: 'slow', label: 'langsam' }, { id: 'smooth', label: 'glatt' }];
 export interface Clip {
   id: string; trackId: string; takeId: string;
+  /** Format, in dem der Clip aufgenommen wurde, falls die Spur inzwischen ein anderes hat (Verbindung gewechselt) */ fmt?: Format;
   start: number; dur: number; srcOffset: number; gainDb: number;
   /** Sollposition der Quelle (start - srcOffset) im synchronen Zustand */
   refAlign: number;

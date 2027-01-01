@@ -11,7 +11,7 @@ import { hash32, h01 } from './util';
  * hier wird nur die Quelle simuliert, die audio-ui "live" abonniert (kein React-Render pro Frame).
  */
 interface Params {
-  n: number; chIdx?: number[]; kind: SigKind; seedKey: string; armed: boolean; ranges: [number, number][];
+  n: number; chIdx?: number[]; kind: SigKind; seedKey: string; armed: boolean; ranges: [number, number][]; /** nichts verbunden: Meter bleiben leer */ dead?: boolean;
 }
 /** Clip-Anzeige je Kanal: ab -0,5 dBFS gehalten, bis per Klick zurückgesetzt (hier im Browser, nicht im Server) */
 const clipHold = new Map<string, boolean>();
@@ -42,7 +42,7 @@ function createSource(get: () => Params) {
     const dt = Math.min(0.1, (now - last) / 1000); last = now;
     const tNow = shownT();
     // Pegel laufen auch nur bei "scharf" (Pre-Record), bei Wiedergabe nur unter Clips der Spur
-    const active = q.armed || (clock.playing && q.ranges.some((r) => tNow >= r[0] && tNow <= r[1]));
+    const active = !q.dead && (q.armed || (clock.playing && q.ranges.some((r) => tNow >= r[0] && tNow <= r[1])));
     if (!active && idle) return;
     const seed = hash32(q.seedKey);
     const tt = clock.playing ? tNow : now / 1000;

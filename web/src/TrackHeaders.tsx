@@ -2,19 +2,20 @@ import { memo, useEffect, useRef, useState, type PointerEvent as RPE, type React
 import { TimelineTrackHeader } from '@/components/audio-ui/timeline';
 import { useApp } from './ctx';
 import type { Group, Track } from './types';
+import { SENDERS, MAX_CONN_CH, formatForCh } from './types';
 import { FORMATS, FORMAT_CH, FORMAT_LABEL, type Format } from './types';
 import { Btn } from './ui';
 import { IChev, IGrip, IHead, IThru } from './Icons';
 import { Meter } from './Meter';
 import { GROUP_H, METER_W, ROW_SIZES, STRIP_H } from './layout';
-import { LOCK_MSG, SWATCHES } from './store';
+import { LOCK_MSG, SWATCHES, sumConn } from './store';
 
 type Grip = (e: RPE, kind: 'track' | 'group', id: string) => void;
 interface TProps { tr: Track; group: Group; ranges: [number, number][]; selected: boolean; compact: boolean; height: number; hasClips: boolean; onGrip: Grip; chH: number }
 
 /** Kleine Auswahl am Anker (feste Position), schliesst bei Klick daneben */
-function Pop({ x, y, onClose, children, label }: { x: number; y: number; onClose: () => void; children: ReactNode; label: string }) {
-  const left = Math.min(x, window.innerWidth - 240), top = Math.min(y, window.innerHeight - 260);
+function Pop({ x, y, onClose, children, label, h = 260 }: { x: number; y: number; onClose: () => void; children: ReactNode; label: string; h?: number }) {
+  const left = Math.min(x, window.innerWidth - 240), top = Math.max(8, Math.min(y, window.innerHeight - h));
   return (
     <>
       <div className="pop-back" onPointerDown={(e) => { e.stopPropagation(); onClose(); }} />
@@ -74,12 +75,13 @@ function FormatBadge({ tr, hasClips }: { tr: Track; hasClips: boolean }) {
   const click = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (s.mode === 'show') { dispatch({ type: 'toast', msg: LOCK_MSG }); return; }
+    if (tr.conn) { dispatch({ type: 'toast', msg: 'Format folgt der Verbindung: erst die Verbindung lösen (nichts verbunden)' }); return; }
     if (hasClips) { dispatch({ type: 'toast', msg: 'Format nur bei leeren Spuren änderbar' }); return; }
     const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.left, y: r.bottom + 3 });
   };
   return (
     <>
-      <span className={`fmt f${tr.format.replace(/\./g, '')} fmtbtn`} role="button" data-fmt-badge title={hasClips ? 'Format nur bei leeren Spuren änderbar' : 'Format ändern'} onPointerDown={(e) => e.stopPropagation()} onClick={click}>{FORMAT_LABEL[tr.format]}</span>
+      <span className={`fmt f${tr.format.replace(/\./g, '')} fmtbtn`} role="button" data-fmt-badge title={tr.conn ? 'Format folgt der Verbindung (Eingang verbunden)' : hasClips ? 'Format nur bei leeren Spuren änderbar' : 'Format ändern'} onPointerDown={(e) => e.stopPropagation()} onClick={click}>{FORMAT_LABEL[tr.format]}</span>
       {at && (
         <Pop x={at.x} y={at.y} onClose={() => setAt(null)} label="Format">
           <div className="pop-sub">Format von „{tr.name}“</div>
@@ -94,12 +96,62 @@ function FormatBadge({ tr, hasClips }: { tr: Track; hasClips: boolean }) {
   );
 }
 
+
+/** Verbindungsstatus im Spurkopf: grau = nichts verbunden, grün = verbunden (Signal), orange = verbunden, aber kein Signal (simuliert, nach ca. 2 s), rot = scharf, aber nichts verbunden */
+export function connState(tr: Track, late: boolean): 'none' | 'armnone' | 'nosig' | 'sig' {
+  if (tr.conn === null) return tr.armed ? 'armnone' : 'none';
+  return tr.conn?.silent && late ? 'nosig' : 'sig';
+}
+function useNoSignal(tr: Track) {
+  const silent = !!tr.conn?.silent; const [late, setLate] = useState(false);
+  useEffect(() => { setLate(false); if (!silent) return; const id = setTimeout(() => setLate(true), 2000); return () => clearTimeout(id); }, [silent, tr.conn?.id]);
+  return late;
+}
+const CSTAT_TXT = { none: 'Nichts verbunden', armnone: 'Scharf, aber nichts verbunden: es wird nichts aufgenommen', nosig: 'Verbunden, aber kein Signal', sig: 'Verbunden, Signal vorhanden' } as const;
+function ConnStat({ tr, late }: { tr: Track; late: boolean }) {
+  const st = connState(tr, late);
+  return <span className={`cstat ${st}`} data-cstat={st} data-cstat-for={tr.id} title={st === 'sig' || st === 'nosig' ? `${CSTAT_TXT[st]} (${tr.conn?.name})` : CSTAT_TXT[st]} role="img" aria-label={CSTAT_TXT[st]}>{st === 'armnone' ? 'scharf · nichts verbunden' : ''}</span>;
+}
+
+/** Verbindung des Eingangs: "Verbunden mit" (simulierte IS-05-Verbindung), Spurformat und -name folgen dem Sender */
+function ConnChip({ tr }: { tr: Track }) {
+  const { state: s, dispatch } = useApp();
+  const [at, setAt] = useState<null | { x: number; y: number }>(null);
+  const none = tr.conn === null;
+  const click = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (s.mode === 'show') { dispatch({ type: 'toast', msg: LOCK_MSG }); return; }
+    if (s.recording?.trackIds.includes(tr.id)) { dispatch({ type: 'toast', msg: 'Spur nimmt auf: Verbindung kann jetzt nicht geändert werden' }); return; }
+    if (tr.armed) { dispatch({ type: 'toast', msg: 'Spur ist scharf: Verbindung erst nach dem Entschärfen ändern' }); return; }
+    const r = e.currentTarget.getBoundingClientRect(); setAt({ x: Math.min(r.left, window.innerWidth - 340), y: r.bottom + 3 });
+  };
+  const others = sumConn(s, tr.id);
+  return (
+    <>
+      <button className={`connchip ${none ? 'none' : ''}`} data-conn={tr.id} data-conn-state={none ? 'none' : 'on'} title={none ? 'Nichts verbunden: Klick wählt einen Sender (Edit-Mode, Spur nicht scharf)' : `Verbunden mit ${tr.conn?.name} (${tr.conn?.ch} ch). Klick: Verbindung ändern`}
+        onPointerDown={(e) => e.stopPropagation()} onClick={click}>{none ? 'nichts verbunden' : `⇢ ${tr.conn?.name} · ${tr.conn?.ch} ch`}</button>
+      {at && (
+        <Pop x={at.x} y={at.y} h={440} onClose={() => setAt(null)} label="Verbunden mit">
+          <div className="pop-sub" data-conn-pop>{`Verbunden mit (Eingang ${tr.input}) · Summe verbundener Kanäle max. ${MAX_CONN_CH}`}</div>
+          <button role="menuitemradio" aria-checked={none} className={`fmtitem ${none ? 'on' : ''}`} data-conn-opt="none" onClick={() => { dispatch({ type: 'connect_input', trackId: tr.id, sender: null }); setAt(null); }}><b>nichts verbunden</b><span>Format bleibt, manuell änderbar</span></button>
+          {SENDERS.map((sd) => (
+            <button key={sd.id} role="menuitemradio" aria-checked={tr.conn?.id === sd.id} className={`fmtitem ${tr.conn?.id === sd.id ? 'on' : ''} ${others + sd.ch > MAX_CONN_CH ? 'toomany' : ''}`} data-conn-opt={sd.id} onClick={() => { dispatch({ type: 'connect_input', trackId: tr.id, sender: sd }); setAt(null); }}>
+              <b>{`${sd.name} · ${sd.ch} ch`}</b><span>{`${FORMAT_LABEL[formatForCh(sd.ch)]}${others + sd.ch > MAX_CONN_CH ? ' · zu viele Kanäle' : ''}`}</span>
+            </button>
+          ))}
+        </Pop>
+      )}
+    </>
+  );
+}
+
 const keysOf = (tr: Track) => FORMAT_CH[tr.format].map((_, i) => `${tr.id}~${i}`);
 
 /** Kopf einer Spur: audio-ui TimelineTrackHeader (klebt links beim Scrollen) mit unseren Schaltern und dem audio-ui-Meter */
 export const TrackHeader = memo(function TrackHeader({ tr, group, ranges, selected, compact, height, hasClips, onGrip }: TProps) {
   const { state: s, dispatch } = useApp();
   const color = tr.color ?? group.color;
+  const late = useNoSignal(tr);
   const n = FORMAT_CH[tr.format].length;
   const multi = n > 1;
   const listening = keysOf(tr).every((k) => k in s.listen);
@@ -111,6 +163,7 @@ export const TrackHeader = memo(function TrackHeader({ tr, group, ranges, select
       <Btn className={`tb solo ${tr.solo ? 'on' : ''}`} data-learn={`solo_track:${tr.id}`} title="Solo" onClick={() => dispatch({ type: 'track_flag', id: tr.id, flag: 'solo' })}>S</Btn>
       <button className={`tb thru ${tr.thru ? 'on' : ''}`} data-thru={tr.id} data-learn={`thru_track:${tr.id}`} aria-pressed={tr.thru} title={tr.thru ? 'Durchschleifen an: bei scharfer Spur geht der Eingang auf den Sender dieser Spur (beim Abspielen kommt das Aufgenommene). Immer bedienbar.' : 'Durchschleifen aus: der Sender dieser Spur bleibt still, bis abgespielt wird'} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'track_flag', id: tr.id, flag: 'thru' }); }}><IThru size={13} /></button>
       <button className={`tb mon ${listening ? 'on' : ''} ${bad ? 'notready' : ''}`} data-listen={tr.id} data-learn={`listen_track:${tr.id}`} title={bad ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : 'Mithören: Spur zur Kanalwahl hinzufügen'} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'listen_toggle', keys: keysOf(tr) }); }}><IHead size={13} /></button>
+      {!compact && <ConnChip tr={tr} />}
     </div>
   );
   const strip = compact;
@@ -122,7 +175,7 @@ export const TrackHeader = memo(function TrackHeader({ tr, group, ranges, select
       onPointerDown={(e) => dispatch({ type: 'select_track', id: tr.id, shift: e.shiftKey, additive: e.metaKey || e.ctrlKey })}>
       <Stripe kind="group" color={group.color} name={group.name} className="gs" onPick={(c) => c && dispatch({ type: 'update_group', id: group.id, patch: { color: c } })} />
       <Stripe kind="track" color={color} name={tr.name} reset={!!tr.color} onPick={(c) => dispatch({ type: 'update_track', id: tr.id, patch: { color: c } })} />
-      <div className={`hmain ${strip ? 'compact' : ''}`}>
+      <div className={`hmain ${strip ? 'compact' : ''} ${tr.armed && tr.conn === null ? 'armnone' : ''}`} data-armnone={tr.armed && tr.conn === null ? '' : undefined}>
         <div className="hl1">
           <span className="grip" title="Spur verschieben oder in eine Gruppe ziehen" onPointerDown={(e) => { e.stopPropagation(); onGrip(e, 'track', tr.id); }}><IGrip size={12} /></span>
           {multi ? (
@@ -130,13 +183,14 @@ export const TrackHeader = memo(function TrackHeader({ tr, group, ranges, select
           ) : <span className="chev-sp" />}
           <InlineName value={tr.name} className="tname" title="Klicken, um den Namen zu ändern" onCommit={(v) => dispatch({ type: 'update_track', id: tr.id, patch: { name: v } })} />
           <FormatBadge tr={tr} hasClips={hasClips} />
+          <ConnStat tr={tr} late={late} />
           {strip && buttons}
         </div>
         {!strip && buttons}
       </div>
       {!strip && (
         <div className="hmeter">
-          <Meter n={n} kind={tr.kind} seedKey={tr.id} armed={tr.armed} ranges={ranges} height={height - 6} barW={barW} />
+          <Meter n={n} kind={tr.kind} seedKey={tr.id} armed={tr.armed} dead={tr.conn === null || !!tr.conn?.silent} ranges={ranges} height={height - 6} barW={barW} />
         </div>
       )}
     </TimelineTrackHeader>
@@ -156,7 +210,7 @@ export const ChanHeader = memo(function ChanHeader({ tr, group, ch, ranges, chH 
         <span className="chinfo">{tr.name}</span>
         <button className={`tb mon sm ${key in s.listen ? 'on' : ''} ${s.settings.whep === '404' || s.settings.whep === '503' ? 'notready' : ''}`} data-listen={key} title={s.settings.whep === '404' || s.settings.whep === '503' ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : `Kanal ${FORMAT_CH[tr.format][ch]} mithören`} onPointerDown={(e) => e.stopPropagation()} onClick={() => dispatch({ type: 'listen_toggle', keys: [key] })}><IHead size={11} /></button>
       </div>
-      <div className="hmeter"><Meter n={1} chIdx={[ch]} kind={tr.kind} seedKey={tr.id} armed={tr.armed} ranges={ranges} height={chH - 4} barW={12} /></div>
+      <div className="hmeter"><Meter n={1} chIdx={[ch]} kind={tr.kind} seedKey={tr.id} armed={tr.armed} dead={tr.conn === null || !!tr.conn?.silent} ranges={ranges} height={chH - 4} barW={12} /></div>
     </TimelineTrackHeader>
   );
 });
@@ -165,6 +219,7 @@ export const GroupHeader = memo(function GroupHeader({ g, members, onGrip }: { g
   const { state: s, dispatch } = useApp();
   const allArmed = members.length > 0 && members.every((t) => t.armed);
   const some = members.some((t) => t.armed);
+  const nConn = members.filter((t) => t.conn !== null).length; const nSil = members.filter((t) => t.conn?.silent).length; const nArmNone = members.filter((t) => t.armed && t.conn === null).length;
   const keys = members.flatMap(keysOf);
   const listening = keys.length > 0 && keys.every((k) => k in s.listen);
   return (
@@ -174,6 +229,7 @@ export const GroupHeader = memo(function GroupHeader({ g, members, onGrip }: { g
       <button className="chev" title={g.collapsed ? 'Gruppe aufklappen' : 'Gruppe einklappen'} onClick={() => dispatch({ type: 'group_flag', id: g.id, flag: 'collapsed' })}><IChev open={!g.collapsed} /></button>
       <InlineName value={g.name} className="gname" style={{ color: `color-mix(in srgb, ${g.color} 62%, #fff)` }} title="Klicken, um den Gruppennamen zu ändern" onCommit={(v) => dispatch({ type: 'update_group', id: g.id, patch: { name: v } })} />
       <span className="gcount">{members.length} Spuren</span>
+      <span className={`gconn ${members.some((t) => t.armed && t.conn === null) ? 'warn' : ''}`} data-gconn title={`${nConn} von ${members.length} Spuren verbunden${nSil ? `, ${nSil} ohne Signal` : ''}${nArmNone ? `, ${nArmNone} scharf ohne Verbindung` : ''}`}>{`${nConn}/${members.length} verbunden${nSil ? ` · ${nSil} ohne Signal` : ''}`}</span>
       <div className="hbtns right">
         <Btn className={`tb arm ${allArmed ? 'on' : some ? 'part' : ''}`} data-learn={`arm_group:${g.id}`} title="Alle Spuren der Gruppe scharf schalten" onClick={() => dispatch({ type: 'group_flag', id: g.id, flag: 'armed' })}>R</Btn>
         <Btn className={`tb mute ${members.length && members.every((t) => t.mute) ? 'on' : ''}`} data-learn={`mute_group:${g.id}`} title="Gruppe stumm" onClick={() => dispatch({ type: 'group_flag', id: g.id, flag: 'mute' })}>M</Btn>

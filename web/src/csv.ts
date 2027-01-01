@@ -58,6 +58,7 @@ export function previewCsv(s: State, text: string): { rows: CsvRow[]; errors: nu
       const pf = parseFormat(fmtTxt);
       if (!pf) { r.error = `Format „${fmtTxt}“ unbekannt (erlaubt: ${FORMATS.map((x) => FORMAT_LABEL[x]).join(', ')})`; return; }
       if (pf !== tr.format) {
+        if (tr.conn) { r.error = `Format von „${tr.name}“ folgt der Verbindung (verbunden mit ${tr.conn.name}, ${tr.conn.ch} ch): nur bei nicht verbundenen Eingängen änderbar`; return; }
         if (!trackEmpty(s, tr.id)) { r.error = `Format von „${tr.name}“ nicht änderbar: die Spur ist nicht leer (nur leere Spuren; auch Takes in der Library mit Kanaldaten dieser Spur zählen)`; return; }
         if (s.recording?.trackIds.includes(tr.id)) { r.error = `Format von „${tr.name}“ nicht änderbar: die Spur nimmt gerade auf`; return; }
         fmt = pf;

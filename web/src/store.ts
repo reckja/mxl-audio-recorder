@@ -1,4 +1,4 @@
-import { FORMAT_CH, FORMAT_LABEL, type Env, type FadeShape, type Clip, type ClipCopy, type Format, type Group, type Level, type Marker, type Settings, type SigKind, type State, type Take, type Track } from './types';
+import { FORMAT_CH, FORMAT_LABEL, type Env, type FadeShape, type Clip, type ClipCopy, type Format, type Group, type Level, type Marker, type Settings, type SigKind, type State, type Take, type Track, MAX_CONN_CH, formatForCh, type Sender } from './types';
 import { clamp, h01, hash32 } from './util';
 import type { Range } from './types';
 
@@ -30,6 +30,11 @@ export function saveSettings(st: Settings) { try { localStorage.setItem(SETTINGS
 /** Alt schaltet die Bearbeitungsstufe vorübergehend auf Einzelkanal (aus Kanal zurück auf Gruppe) */
 export const effLevel = (l: Level, alt: boolean): Level => (!alt ? l : l === 'channel' ? 'group' : 'channel');
 export const bytesPerSample = (st: Settings) => (st.bitDepth === 32 ? 4 : 3);
+/** Kanalzahl aller verbundenen Spuren (ohne die angegebene) */
+export const sumConn = (s: State, except?: string) => s.tracks.filter((t) => t.conn && t.id !== except).reduce((a, t) => a + t.conn!.ch, 0);
+/** Erster freier Eingang (Slot), sonst null */
+/** Neuer Eingang (= neuer NMOS-Empfänger ohne feste Breite) beim Anlegen einer Spur: nächste freie Nummer, keine feste Obergrenze */
+export const nextInput = (s: State) => { let n = 1; while (s.tracks.some((t) => t.input === `MXL Flow ${String(n).padStart(2, '0')}`)) n++; return `MXL Flow ${String(n).padStart(2, '0')}`; };
 export const armedChannels = (s: State) => s.tracks.filter((t) => t.armed).reduce((a, t) => a + nch(t.format), 0);
 export const dataRate = (s: State, trackIds?: string[]) => {
   const ch = trackIds ? s.tracks.filter((t) => trackIds.includes(t.id)).reduce((a, t) => a + nch(t.format), 0) : armedChannels(s);
@@ -57,7 +62,7 @@ export type Action =
   | { type: 'env_set'; a: number; b: number; patch: Partial<Env> }
   | { type: 'range_op'; op: 'mute' | 'cut' | 'delete' | 'normalize' }
   | { type: 'lib_insert'; takeId: string; at: number }
-  | { type: 'create_group'; name: string; color: string } | { type: 'create_track'; name: string; format: Format; groupId: string; input: string }
+  | { type: 'create_group'; name: string; color: string } | { type: 'create_track'; name: string; format: Format; groupId: string; input: string; sender?: Sender | null } | { type: 'connect_input'; trackId: string; sender: Sender | null }
   | { type: 'csv_apply'; rows: { trackId: string; name?: string; group?: string; format?: Format }[] }
   | { type: 'project_load'; data: ProjectData }
   | { type: 'ring_tick'; t: number }
@@ -179,7 +184,7 @@ function rangeClips(s: State, aId: string, bId: string): string[] {
   const t0 = Math.min(a.start, b.start), t1 = Math.max(a.start + a.dur, b.start + b.dur);
   return s.clips.filter((c) => { const i = order.indexOf(c.trackId); return i >= lo && i <= hi && c.start < t1 && c.start + c.dur > t0; }).map((c) => c.id);
 }
-const nchOf = (s: State, c: Clip) => { const tr = s.tracks.find((t) => t.id === c.trackId); return tr ? nch(tr.format) : 1; };
+const nchOf = (s: State, c: Clip) => { const tr = s.tracks.find((t) => t.id === c.trackId); return tr ? nch(c.fmt ?? tr.format) : 1; };
 /** Text der Auswahl in der Statuszeile, nach Stufe */
 export function describeSel(s: State): string {
   const range = s.selection ? `Zeitbereich ${s.selection.a.toFixed(2)}–${s.selection.b.toFixed(2)} s` : '';
@@ -243,7 +248,9 @@ const occupiesCh = (o: Clip, ch: number | null, n: number) => !fullyTaken(o, n) 
 export function dropRule(tracks: Track[], c: Clip, ch: number | null, toTrackId: string, toCh: number | null): string | null {
   const from = tracks.find((t) => t.id === c.trackId), to = tracks.find((t) => t.id === toTrackId);
   if (!from || !to) return 'Ablegen nicht möglich: Ziel unbekannt';
-  const mono = ch !== null || from.format === 'mono';
+  const ffmt = c.fmt ?? from.format;
+  const mono = ch !== null || ffmt === 'mono';
+  if (c.fmt && c.fmt !== from.format && to.id !== from.id) return `Ablegen nicht möglich: der Clip hat ${FORMAT_LABEL[c.fmt]} (Aufnahmeformat), die Spur inzwischen ${FORMAT_LABEL[from.format]}`;
   if (to.id === from.id) {
     if (toCh !== null && ch !== null && toCh !== ch) return 'Ablegen nicht möglich: Ein Kanal gehört in seine eigene Kanalzeile';
     return null;
@@ -343,14 +350,17 @@ export function reducer(s: State, a: Action): State {
     }
     case 'arm_all': {
       const all = s.tracks.every((t) => t.armed);
-      return { ...s, tracks: s.tracks.map((t) => ({ ...t, armed: !all })) };
+      const nc = all ? 0 : s.tracks.filter((t) => t.conn === null).length; // Warnung, nie Sperre
+      return { ...s, tracks: s.tracks.map((t) => ({ ...t, armed: !all })), ...(nc ? { toast: T(`Alle scharf: ${nc} ${nc === 1 ? 'Spur ist' : 'Spuren sind'} nicht verbunden (Aufnahme startet trotzdem)`) } : {}) };
     }
     case 'update_track': {
       if (locked) return lockToast();
       const old = s.tracks.find((t) => t.id === a.id);
       if (!old) return s;
       const nt: Track = { ...old, ...a.patch };
+      if (a.patch.name !== undefined && a.patch.name !== old.name) nt.nameUser = true;
       if (a.patch.format && a.patch.format !== old.format) {
+        if (old.conn) return { ...s, toast: T('Format folgt der Verbindung: erst die Verbindung lösen (nichts verbunden)') };
         if (!trackEmpty(s, a.id)) return { ...s, toast: T('Format nur bei leeren Spuren änderbar') };
         if (s.recording?.trackIds.includes(a.id)) return s;
       }
@@ -720,15 +730,34 @@ export function reducer(s: State, a: Action): State {
       const name = a.name.trim() || `Gruppe ${s.groups.length + 1}`;
       return { ...s, groups: [...s.groups, { id: uid('g'), name, color: a.color, collapsed: false }], toast: T(`Gruppe ${name} erstellt`) };
     }
+    case 'connect_input': {
+      if (locked) return lockToast();
+      const tr = s.tracks.find((t) => t.id === a.trackId); if (!tr) return s;
+      if (s.recording?.trackIds.includes(tr.id)) return { ...s, toast: T('Spur nimmt auf: Verbindung kann jetzt nicht geändert werden') };
+      if (tr.armed) return { ...s, toast: T('Spur ist scharf: Verbindung erst nach dem Entschärfen ändern') };
+      const sd = a.sender;
+      if (!sd) return { ...s, tracks: s.tracks.map((t) => (t.id === tr.id ? { ...t, conn: null } : t)), toast: T(`${tr.name}: nichts verbunden`) };
+      const others = sumConn(s, tr.id);
+      if (others + sd.ch > MAX_CONN_CH) return { ...s, toast: T(`Verbindung abgelehnt: ${others + sd.ch} von maximal ${MAX_CONN_CH} Kanälen (Summe aller verbundenen Spuren)`) };
+      const fmt = formatForCh(sd.ch);
+      let clips = s.clips;
+      if (fmt !== tr.format) clips = clips.map((c) => (c.trackId === tr.id ? { ...c, fmt: c.fmt ?? tr.format } : c)).map((c) => (c.trackId === tr.id && c.fmt === fmt ? { ...c, fmt: undefined } : c));
+      const nt: Track = { ...tr, conn: sd, format: fmt, expanded: fmt === 'mono' ? false : tr.expanded, name: tr.nameUser ? tr.name : sd.name };
+      return { ...s, clips, tracks: s.tracks.map((t) => (t.id === tr.id ? nt : t)), toast: T(`${nt.name} verbunden mit ${sd.name} (${sd.ch} ch → ${FORMAT_LABEL[fmt]})`) };
+    }
     case 'create_track': {
       if (locked) return lockToast();
       const id = uid('t');
-      const name = a.name.trim() || `Spur ${s.tracks.length + 1}`;
-      const tr: Track = { id, name, format: a.format, groupId: a.groupId, kind: 'music', armed: false, thru: true, mute: false, solo: false, monitor: false, expanded: false, folded: false, input: a.input, nmos: mockUuid(id) };
+      const typed = a.name.trim(); const userName = !!typed && !/^Spur \d+$/.test(typed);
+      const sd = a.sender ?? null;
+      if (sd && sumConn(s) + sd.ch > MAX_CONN_CH) return { ...s, toast: T(`Verbindung abgelehnt: ${sumConn(s) + sd.ch} von maximal ${MAX_CONN_CH} Kanälen`) };
+      const name = (!userName && sd ? sd.name : typed) || `Spur ${s.tracks.length + 1}`;
+      const fmt = sd ? formatForCh(sd.ch) : a.format;
+      const tr: Track = { id, name, format: fmt, groupId: a.groupId, kind: 'music', armed: false, thru: true, mute: false, solo: false, monitor: false, expanded: false, folded: false, input: a.input, conn: sd, nameUser: userName, nmos: mockUuid(id) };
       // direkt hinter der letzten Spur der Gruppe einordnen
       const idx = s.tracks.map((t) => t.groupId).lastIndexOf(a.groupId);
       const tracks = [...s.tracks]; tracks.splice(idx + 1, 0, tr);
-      return { ...s, tracks, selTracks: [id], toast: T(`Spur ${name} (${FORMAT_LABEL[a.format]}) erstellt`) };
+      return { ...s, tracks, selTracks: [id], toast: T(`Spur ${name} (${FORMAT_LABEL[fmt]}) erstellt`) };
     }
     case 'csv_apply': {
       if (locked) return lockToast();
@@ -743,7 +772,7 @@ export function reducer(s: State, a: Action): State {
         tracks = tracks.map((t) => {
           if (t.id !== r.trackId) return t;
           const fmt = r.format && r.format !== t.format && !s.clips.some((c) => c.trackId === t.id) ? r.format : t.format;
-          return { ...t, name: r.name ?? t.name, groupId: gid ?? t.groupId, format: fmt, expanded: fmt === 'mono' ? false : t.expanded };
+          return { ...t, name: r.name ?? t.name, nameUser: t.nameUser || (r.name !== undefined && r.name !== t.name), groupId: gid ?? t.groupId, format: fmt, expanded: fmt === 'mono' ? false : t.expanded };
         });
         n++;
       }
@@ -819,7 +848,8 @@ export function seedState(): State {
   ];
   let inp = 0;
   const mk = (id: string, name: string, format: Format, groupId: string, kind: SigKind, armed = false): Track => ({
-    id, name, format, groupId, kind, armed, thru: true, mute: false, solo: false, monitor: false, expanded: false, folded: false, input: INPUTS[inp++ % INPUTS.length], nmos: mockUuid(id),
+    id, name, format, groupId, kind, armed, thru: true, mute: false, solo: false, monitor: false, expanded: false, folded: false, input: INPUTS[inp++ % INPUTS.length], nmos: mockUuid(id), nameUser: true,
+    conn: { id: 'demo-' + id, name, ch: FORMAT_CH[format].length, silent: id === 't-g2' },
   });
   const tracks: Track[] = [
     mk('t-mod', 'Moderation', 'mono', 'g-sprache', 'speech', true),
@@ -892,7 +922,7 @@ export const initHist = (): Hist => ({ s: seedState(), past: [], future: [], key
 const snapOf = (s: State): Snap => ({ groups: s.groups, tracks: s.tracks, clips: s.clips, takes: s.takes, markers: s.markers, envs: s.envs, recN: s.recN });
 const EDIT = new Set<Action['type']>(['split', 'delete_clips', 'duplicate', 'cut', 'paste', 'clip_edit', 'patch_clips', 'sync_clip', 'set_clip_color',
   'move_marker', 'rename_marker', 'add_marker', 'del_marker', 'reorder', 'track_height', 'update_track', 'update_group', 'create_group', 'create_track',
-  'csv_apply', 'project_load', 'move_to_track', 'toggle_bad', 'drag_copy', 'set_clip_bad', 'clip_fade', 'env_set', 'range_op', 'lib_insert']);
+  'csv_apply', 'project_load', 'move_to_track', 'toggle_bad', 'connect_input', 'drag_copy', 'set_clip_bad', 'clip_fade', 'env_set', 'range_op', 'lib_insert']);
 const coalesceKey = (a: Action): string => {
   switch (a.type) {
     case 'clip_edit': return `ce:${a.id}:${a.target}:${a.ch ?? ''}`;

@@ -8,7 +8,7 @@ import { startSortableDrag } from '@/lib/sortable-drag';
 import { useApp } from './ctx';
 import { clock, clockSource, setClockT, setWindow, view } from './clock';
 import { BAD_COLOR, clipBad, dropRule, editT, effLevel, fullyTaken, linked, LOCK_MSG } from './store';
-import { FORMAT_CH, type Clip, type Format, type Group, type Marker, type Take, type Timebase, type Track } from './types';
+import { FORMAT_CH, FORMAT_LABEL, type Clip, type Format, type Group, type Marker, type Take, type Timebase, type Track } from './types';
 import { GROUP_H, MAX_PPS, METER_W, MIN_PPS, ROW_SIZES, STRIP_H } from './layout';
 import { ChanHeader, GroupHeader, TrackHeader } from './TrackHeaders';
 import { Wave } from './Wave';
@@ -48,7 +48,9 @@ interface CIProps {
 /** Ein Clip: audio-ui TimelineClip (Verschieben per Titelleiste, Trimmen per Kantengriff, Auswahl) + Wellenform und unsere Zusatzanzeigen */
 const ClipItem = memo(function ClipItem({ c, tr, g, take, srcTr, variant, ch, h, pps, selected, recording, locked, api, fadeMs, bad }: CIProps) {
   const color = bad ? BAD_COLOR : c.color ?? tr.color ?? g.color;
-  const names = FORMAT_CH[tr.format];
+  const cfmt = c.fmt ?? tr.format;
+  const foreign = cfmt !== tr.format;
+  const names = FORMAT_CH[cfmt];
   const chOff = variant === 'chan' ? c.chOffset[ch!] ?? 0 : 0;
   const start = c.start + chOff;
   const name = variant === 'chan' ? `${c.id}~${ch}` : c.id;
@@ -63,7 +65,7 @@ const ClipItem = memo(function ClipItem({ c, tr, g, take, srcTr, variant, ch, h,
   const seed = hash32(c.takeId + wtr.id);
   const wchs = c.src ? [c.src.ch] : variant === 'chan' ? [ch!] : Array.from({ length: n }, (_, i) => i).filter((i) => !c.chTaken?.includes(i));
   const movable = !recording && !locked;
-  const label = recording ? '● REC' : c.muted ? `${take?.name ?? 'Clip'} · stumm` : variant === 'chan' ? names[ch!] : c.src ? `${take?.name ?? 'Clip'} · ${FORMAT_CH[wtr.format][c.src.ch]}` : take?.name ?? 'Clip';
+  const label = recording ? '● REC' : c.muted ? `${take?.name ?? 'Clip'} · stumm` : variant === 'chan' ? names[ch!] : c.src ? `${take?.name ?? 'Clip'} · ${FORMAT_CH[wtr.format]?.[c.src.ch]}` : take?.name ?? 'Clip';
   return (
     <TimelineClip
       clip={name} value={value} selected={selected} movable={movable} disabled={recording} additive={false}
@@ -77,7 +79,7 @@ const ClipItem = memo(function ClipItem({ c, tr, g, take, srcTr, variant, ch, h,
         <div className="absolute inset-x-0 bottom-0 top-(--clip-fade-top) overflow-clip text-primary" data-clip-content
           onPointerDown={(e) => { if (e.button !== 0) return; api.select(c, e, ch); api.seekAt(e, e.currentTarget); }}>
           {bodyH > 4 && (
-            <Wave start={start} dur={c.dur} srcOffset={c.srcOffset} gain={c.muted ? -90 : c.gainDb} kind={wtr.kind} seed={seed} format={wtr.format}
+            <Wave start={start} dur={c.dur} srcOffset={c.srcOffset} gain={c.muted ? -90 : c.gainDb} kind={wtr.kind} seed={seed} format={c.src ? wtr.format : cfmt}
               chs={wchs} stack={variant === 'full' && wchs.length > 1 && wchs.length <= 2} pps={pps} h={bodyH} />
           )}
         </div>
@@ -92,6 +94,9 @@ const ClipItem = memo(function ClipItem({ c, tr, g, take, srcTr, variant, ch, h,
       {variant === 'chan' && chParts && <span className="chbadge" style={{ top: 'auto', bottom: 2 }}>{chParts}</span>}
       {variant !== 'chan' && (
         <div className="aclip-badges">
+          {foreign && (
+            <span className="fmtbadge" data-clip-fmt={cfmt} title={`Dieser Clip wurde als ${FORMAT_LABEL[cfmt]} aufgenommen; die Spur folgt inzwischen einer Verbindung mit ${FORMAT_LABEL[tr.format]}`}>{FORMAT_LABEL[cfmt]}</span>
+          )}
           {parts.length > 0 && (
             <span className="offbadge" title={`Versatz gegenüber der Gruppe: ${parts.join(', ')}`}>
               <span className="warn">!</span>{W > 150 && <span className="otxt">{parts.slice(0, 2).join(' · ')}</span>}
@@ -569,8 +574,9 @@ export function Timeline() {
   };
 
   const clipEl = (c: Clip, tr: Track, g: Group, variant: Variant, h: number, ch?: number) => {
+    if (variant === 'chan' && ch! >= FORMAT_CH[c.fmt ?? tr.format].length) return null;
     if (variant === 'chan' && c.chTaken?.includes(ch!)) return null; // Kanal wurde auf eine andere Spur gelegt
-    if (variant !== 'chan' && fullyTaken(c, FORMAT_CH[tr.format].length)) return null; // alle Kanäle herausgezogen: kein leerer Streifen
+    if (variant !== 'chan' && fullyTaken(c, FORMAT_CH[c.fmt ?? tr.format].length)) return null; // alle Kanäle herausgezogen: kein leerer Streifen
     const selected = sel.has(c.id) && (variant !== 'chan' || s.selLevel !== 'channel' || s.selCh === null || s.selCh === ch);
     const p: CIProps = { bad: clipBad(s, c), c, tr, g, take: takeById.get(c.takeId), srcTr: c.src ? trackById.get(c.src.trackId) : undefined, variant, ch, h, pps: s.pps, selected, recording: c.takeId === recTakeId, locked, api, fadeMs: s.settings.fadeMs };
     const key = variant === 'chan' ? `${c.id}:${ch}` : c.id;

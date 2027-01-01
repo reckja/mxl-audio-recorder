@@ -219,7 +219,7 @@ const createTrack = async (p, name, format, group) => {
     ok('rename is undoable', (await h.hdr('t-kick').locator('.tname').textContent()) === 'Kick');
     // Format
     await h.hdr('t-kick').locator('[data-fmt-badge]').click(); await h.sleep(100);
-    ok('format on a track with clips: refused with a hint', /nur bei leeren Spuren/.test(await h.toast()) && (await p.locator('.minipop').count()) === 0, await h.toast());
+    ok('format on a connected track: refused with a hint (follows the connection)', /folgt der Verbindung/.test(await h.toast()) && (await p.locator('.minipop').count()) === 0, await h.toast());
     const newId = await p.locator('[data-track-id]').filter({ hasText: 'Neu Mono' }).first().getAttribute('data-track-id');
     await h.hdr(newId).locator('[data-fmt-badge]').click(); await h.sleep(100);
     ok('empty track: format menu opens with all 9 formats (Runde 3: +7.1, +4.0 Quadro, +4.0 Ambisonics)', (await p.locator('.minipop .fmtitem').count()) === 9);

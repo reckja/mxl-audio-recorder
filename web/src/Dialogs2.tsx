@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './ctx';
 import { Modal } from './ui';
-import { FORMATS, FORMAT_CH, FORMAT_LABEL, type Format } from './types';
-import { FLOWS, LOCK_MSG, SWATCHES, dataRate, ringLimitSec } from './store';
+import { FORMATS, FORMAT_CH, FORMAT_LABEL, MAX_CONN_CH, SENDERS, formatForCh, type Format } from './types';
+import { mockUuid, LOCK_MSG, nextInput, sumConn, SWATCHES, dataRate, ringLimitSec } from './store';
 import { learning, KEY_ACTIONS, FIXED_KEYS, assignKey, comboLabel, comboOf, exportKeys, importKeys, resetKeys, useKeymap } from './keymap';
 import { buildZip, parseZip, projectJson, validateProject, type Validation } from './project';
 import { namesCsv, previewCsv } from './csv';
@@ -177,7 +177,7 @@ export function CsvDialog() {
             <button className="btn sm" data-csv-copy onClick={async () => setMsg({ ok: await copyText(csv, out.current), t: 'CSV kopiert' })}>Kopieren</button>
             <button className="btn sm" onClick={() => setMsg({ ok: download(`arec-spurnamen-${stamp()}.csv`, '\ufeff' + csv, 'text/csv'), t: 'CSV-Datei wird geladen (sonst Kopieren verwenden)' })}>Als Datei laden</button>
           </div>
-          <div className="dim small">Spalten: Nummer; NMOS-UUID (optional); Name; Gruppe; Format (Mono, Stereo, 3.0, 4.0 Quadro, 4.0 Ambisonics, 5.1, 7.1, 5.1.4, 7.1.4). Das Format lässt sich nur bei leeren Spuren ändern, sonst gibt es einen Zeilenfehler (der Rest wird angewendet); im Show-Mode gesperrt. Die Zuordnung beim Import läuft über die UUID, sonst über die Nummer.</div>
+          <div className="dim small">Spalten: Nummer; NMOS-UUID (optional); Name; Gruppe; Format (Mono, Stereo, 3.0, 4.0 Quadro, 4.0 Ambisonics, 5.1, 7.1, 5.1.4, 7.1.4). Das Format gilt nur bei nicht verbundenen Eingängen (bei verbundenen folgt es der Verbindung: Zeilenfehler) und lässt sich nur bei leeren Spuren ändern, sonst gibt es einen Zeilenfehler (der Rest wird angewendet); im Show-Mode gesperrt. Die Zuordnung beim Import läuft über die UUID, sonst über die Nummer.</div>
         </fieldset>
         <fieldset><legend>Import</legend>
           <textarea rows={8} value={text} data-csv-import placeholder="CSV hier einfügen …" aria-label="CSV einfügen" onChange={(e) => setText(e.target.value)} />
@@ -286,23 +286,30 @@ export function CreateTrackDialog() {
   const [name, setName] = useState(`Spur ${s.tracks.length + 1}`);
   const [format, setFormat] = useState<Format>('mono');
   const [groupId, setGroupId] = useState(s.groups[0]?.id ?? '');
-  const [input, setInput] = useState(FLOWS[(s.tracks.length) % FLOWS.length].label);
-  const flow = FLOWS.find((f) => f.label === input);
-  const ok = () => { if (!groupId) return; dispatch({ type: 'create_track', name, format, groupId, input }); close(); };
+  const input = nextInput(s);
+  const flow = { uuid: mockUuid('flow' + input) };
+  const [sid, setSid] = useState('');
+  const sender = SENDERS.find((x) => x.id === sid) ?? null;
+  const used = sumConn(s);
+  const ok = () => { if (!groupId) return; if (sender && used + sender.ch > MAX_CONN_CH) return; dispatch({ type: 'create_track', name, format, groupId, input, sender }); close(); };
   return (
     <Modal title="Spur erstellen" width={460} onClose={close}>
       <div className="formgrid">
         <label className="field">Name<input autoFocus data-create-name value={name} onFocus={(e) => e.currentTarget.select()} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') ok(); if (e.key === 'Escape') close(); }} /></label>
         <label className="field">Format
-          <select data-create-format value={format} onChange={(e) => setFormat(e.target.value as Format)}>{FORMATS.map((f) => <option key={f} value={f}>{FORMAT_LABEL[f]} ({FORMAT_CH[f].join(' ')})</option>)}</select>
+          <select data-create-format value={sender ? formatForCh(sender.ch) : format} disabled={!!sender} onChange={(e) => setFormat(e.target.value as Format)}>{FORMATS.map((f) => <option key={f} value={f}>{FORMAT_LABEL[f]} ({FORMAT_CH[f].join(' ')})</option>)}{sender && !FORMATS.includes(formatForCh(sender.ch) as never) && <option value={formatForCh(sender.ch)}>{FORMAT_LABEL[formatForCh(sender.ch)]}</option>}</select>
         </label>
         <label className="field">Gruppe
           <select data-create-group value={groupId} onChange={(e) => setGroupId(e.target.value)}>{s.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>
         </label>
-        <label className="field">Eingang (NMOS/MXL-Flow, Mock-Liste)
-          <select data-create-input value={input} onChange={(e) => setInput(e.target.value)}>{FLOWS.map((f) => <option key={f.uuid} value={f.label}>{f.label} · {f.uuid.slice(0, 8)}</option>)}</select>
+        <label className="field">Verbunden mit (NMOS-Sender, simuliert)
+          <select data-create-sender value={sid} onChange={(e) => setSid(e.target.value)}>
+            <option value="">nichts verbunden</option>
+            {SENDERS.map((x) => <option key={x.id} value={x.id} disabled={used + x.ch > MAX_CONN_CH}>{`${x.name} · ${x.ch} ch${used + x.ch > MAX_CONN_CH ? ' (zu viele Kanäle)' : ''}`}</option>)}
+          </select>
         </label>
-        {flow && <div className="dim small mono">Flow-ID {flow.uuid}</div>}
+        <div className="dim small" data-create-input>{`Eingang: ${input} (neuer Empfänger) · Flow-ID ${flow.uuid}`}</div>
+        {sender && <div className="dim small">{`Format folgt der Verbindung: ${FORMAT_LABEL[formatForCh(sender.ch)]}`}</div>}
       </div>
       <div className="modal-actions"><span className="grow" /><button className="btn" onClick={close}>Abbrechen</button><button className="btn primary" data-create-ok onClick={ok}>Erstellen</button></div>
     </Modal>

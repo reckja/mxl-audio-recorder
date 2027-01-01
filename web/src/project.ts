@@ -1,4 +1,4 @@
-import { FORMATS, FORMAT_CH, type Clip, type Format, type Group, type Marker, type State, type Take, type Track } from './types';
+import { FORMATS, isFormat, FORMAT_CH, type Clip, type Format, type Group, type Marker, type State, type Take, type Track } from './types';
 import { bytesText, readZip, textBytes, writeZip } from './zip';
 
 export const PROJECT_FORMAT = 'arec-project';
@@ -46,7 +46,7 @@ export function validateProject(text: string): Validation {
   tracks.forEach((t, i) => {
     if (!t || !isStr(t.id) || !isStr(t.name)) { errors.push(`tracks[${i}]: id/name fehlt`); return; }
     if (tid.has(t.id)) errors.push(`tracks[${i}]: doppelte id ${t.id}`); tid.add(t.id);
-    if (!FORMATS.includes(t.format)) errors.push(`tracks[${i}] (${t.name}): unbekanntes Format „${String(t.format)}“ (erlaubt: ${FORMATS.join(', ')})`);
+    if (!isFormat(t.format)) errors.push(`tracks[${i}] (${t.name}): unbekanntes Format „${String(t.format)}“ (erlaubt: ${FORMATS.join(', ')})`);
     if (!gid.has(t.groupId)) errors.push(`tracks[${i}] (${t.name}): Gruppe „${String(t.groupId)}“ existiert nicht`);
     if (!isStr(t.nmos)) warnings.push(`tracks[${i}] (${t.name}): keine NMOS-UUID`);
   });
@@ -64,7 +64,7 @@ export function validateProject(text: string): Validation {
     if (!isNum(c.start) || !isNum(c.dur) || !isNum(c.srcOffset) || !isNum(c.gainDb) || !isNum(c.refAlign)) errors.push(`clips[${i}]: start/dur/srcOffset/gainDb/refAlign müssen Zahlen sein`);
     else if (c.dur < 0 || c.start < 0) errors.push(`clips[${i}]: negative Zeit`);
     const tr = tracks.find((t) => t.id === c.trackId);
-    if (tr && FORMATS.includes(tr.format) && (!Array.isArray(c.chOffset) || c.chOffset.length !== FORMAT_CH[tr.format].length)) errors.push(`clips[${i}]: chOffset hat nicht ${FORMAT_CH[tr.format].length} Einträge (Format ${tr.format})`);
+    if (tr && isFormat(tr.format) && (!Array.isArray(c.chOffset) || c.chOffset.length !== FORMAT_CH[isFormat(c.fmt) ? c.fmt : tr.format].length)) errors.push(`clips[${i}]: chOffset hat nicht ${FORMAT_CH[tr.format].length} Einträge (Format ${tr.format})`);
   });
   markers.forEach((m, i) => { if (!m || !isStr(m.id) || !isNum(m.t) || !isStr(m.name)) errors.push(`markers[${i}]: id/t/name ungültig`); });
   return { ok: errors.length === 0, errors, warnings, data: errors.length ? undefined : (o as unknown as ProjectFile) };

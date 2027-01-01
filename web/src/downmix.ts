@@ -9,6 +9,7 @@ export function downmixGain(fmt: Format, chName: string): [number, number] {
     return chName === 'W' ? [C3, C3] : chName === 'Y' ? [0.5, -0.5] : [0, 0];
   }
   if (fmt === 'mono') return [C3, C3];
+  if (/^n\d+$/.test(fmt)) { const i = Number(chName) - 1; return i % 2 === 0 ? [1, 0] : [0, 1]; } // Block ohne Surround-Bedeutung: abwechselnd links/rechts (Annahme)
   if (chName === 'LFE') return [0, 0];
   if (chName === 'C') return [C3, C3];
   if (/^L/.test(chName)) return /^L[a-z]*t/.test(chName) ? [H6, 0] : /^L(s|ss|rs)$/.test(chName) ? [C3, 0] : [1, 0];
