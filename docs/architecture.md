@@ -11,11 +11,11 @@ The repository is a Cargo workspace with two crates.
 | Crate | Content today |
 |---|---|
 | `arec` | The binary. Parses `--config <file.json>`, `--version`, `--help`, loads the settings, binds `0.0.0.0:<WEB_PORT>`, serves HTTP, handles SIGTERM and SIGINT |
-| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout). The engine will live here later |
+| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout), `inputs` (input slot registry and connection rules), `nmos` (NMOS node on `mxl-nmos`), `state` (files under `STATE_DIR`). The engine will live here later |
 
-There is no MXL, NMOS, audio or WebRTC code yet. `/readyz` currently reports ready
-immediately after the port is bound, because there are no flows or registry to wait for
-(see [roadmap](roadmap.md), contract rule V7).
+There is no MXL media code, audio or WebRTC code yet. `/readyz` is 503 until the registry has
+accepted the NMOS node (when a registry is configured), and ready at once without one;
+flows do not exist yet (see [roadmap](roadmap.md), contract rule V7).
 
 ```mermaid
 flowchart LR
@@ -139,24 +139,32 @@ Details from the specification:
 - The downmix is configurable by preset through `GET /downmix`, `PUT /downmix`,
   `DELETE /downmix` and `GET /downmix/reference`. Path prefix and authentication: `TODO_`.
 
-## NMOS and MXL (planned, milestone 2)
+## NMOS and MXL (receiver half implemented, milestone 2)
 
 - One NMOS receiver per track connects to an MXL audio flow. The receiver has **no fixed
   channel count**: it is an input slot. There is no fixed number of slots and no
   setting for it: each new track (*Create track*) creates a new receiver, registered with
   the registry at creation, and deleting a track removes it. The 64-channel limit applies to
   the sum of connected channels, not to the number of slots. Technical upper limit of the
-  slot count, how IS-04 announces and removes a receiver at runtime (new version,
-  deregistration) and whether connections are released cleanly on removal: `TODO_`. On an IS-05 activation the recorder
+  slot count: `TODO_`. Implemented: `insert_receiver` and `erase` of `mxl-nmos` announce and
+  withdraw a receiver at runtime, and the connection is released before it is removed (tested
+  against a mock registry, not yet against nmos-cpp). On an IS-05 activation the recorder
   reads the flow description and takes the channel count; the track format, width and
   (if the user has not set one) the name follow from the connection (specification 3.6).
-  Receiver capabilities in IS-04 (audio, float32, 48 kHz, 1 to 64 channels) and the way the
-  AMX reports this are `TODO_`. Slot IDs come from `NMOS_SEED`, are created once when the track is created and never depend on the position;
-  the receiver label scheme is `TODO_` (the platform connects by label: breaking change).
-  A connection change is refused or deferred while the track is armed or recording, and in
-  show mode (how: `TODO_`). One NMOS sender per track publishes a flow in the
+  Receiver capabilities in IS-04 are audio, float32, 48 kHz and 1 to 64 channels
+  (`urn:x-nmos:cap:format:channel_count` min 1, max 64), the same form the AMX uses. Slot IDs come from `NMOS_SEED`, are created once when the track is created and never depend on the position; the slot key is `in-<n>`,
+  `n` only grows and is kept in `STATE_DIR/inputs.json`.
+  The receiver label is `<NMOS_LABEL> Eingang N` (proposal, `TODO_` final: the platform connects by label, so a change is breaking).
+  A connection change is refused (IS-05 answers HTTP 500 with the reason) while the track is
+  armed or recording, and in show mode; so is a connection that brings the sum above 64 channels.
+  The name of the track is taken from the label of the connected sender (Query API of the
+  registry), else from the flow, unless the user has named the track. Active connections are
+  saved in `STATE_DIR/connections.json` and re-applied at start. The engine is connected
+  through the `FlowAttach` trait (`inputs.rs`); until milestone 1 the binary refuses every
+  connection ("recording engine not available"). One NMOS sender per track (not yet implemented) publishes a flow in the
   output domain (`MXL_OUTPUT_DOMAIN_DIR`, `MXL_OUTPUT_DOMAIN_ID`). An additional receiver
   takes the timecode.
+- Not provided: the NMOS WebSocket on `NMOS_PORT` + 1 (`mxl-nmos` has none; `TODO_` whether it is needed).
 - IDs are derived deterministically from `NMOS_SEED`; only IP literals are announced;
   registration works without DNS-SD via `NMOS_REGISTRY_ADDRESS` and `_PORT`. IS-05 is
   handled as in contract rule V9. See [configuration.md](configuration.md) and the

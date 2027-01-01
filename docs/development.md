@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Rust, stable channel (`rust-toolchain.toml` selects `stable` with `rustfmt` and
-  `clippy`). Minimum supported version: 1.80.
+  `clippy`). Minimum supported version: 1.97 (required by `mxl-nmos`).
 - For the UI prototype: Node.js 22 (as used by CI) and npm.
 - For the container: Docker.
 

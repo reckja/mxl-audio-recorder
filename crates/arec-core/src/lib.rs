@@ -3,6 +3,9 @@
 
 pub mod config;
 pub mod http;
+pub mod inputs;
+pub mod nmos;
+pub mod state;
 
 /// Version from Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
