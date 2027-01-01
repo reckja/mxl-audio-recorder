@@ -173,23 +173,6 @@ impl super::source::SourceFactory for FakeFactory {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_counting_allocator_sees_allocations() {
-        let before = allocations();
-        let v: Vec<u8> = Vec::with_capacity(1024);
-        std::hint::black_box(&v);
-        assert!(allocations() > before);
-        let before = allocations();
-        let x = [1u8; 64];
-        std::hint::black_box(&x);
-        assert_eq!(allocations(), before);
-    }
-}
-
 /// What a [`FakeSinks`] output received: `(index, channel, value)` in write order.
 #[derive(Default)]
 pub struct Captured {
@@ -250,5 +233,22 @@ impl super::thru::SinkFactory for FakeSinks {
             domain_id: uuid::Uuid::from_u128(1),
             flow_id: uuid::Uuid::from_u128(2),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_counting_allocator_sees_allocations() {
+        let before = allocations();
+        let v: Vec<u8> = Vec::with_capacity(1024);
+        std::hint::black_box(&v);
+        assert!(allocations() > before);
+        let before = allocations();
+        let x = [1u8; 64];
+        std::hint::black_box(&x);
+        assert_eq!(allocations(), before);
     }
 }
