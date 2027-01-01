@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub const KEYS: &[&str] = &[
     "STATE_DIR",
     "LIBRARY_DIR",
+    "EXPORT_DIR",
     "WEB_PORT",
     "NMOS_PORT",
     "MEDIAMTX_RTSP_PORT",
@@ -125,6 +126,9 @@ pub enum MxlLib {
 pub struct Settings {
     pub state_dir: PathBuf,
     pub library_dir: PathBuf,
+    /// Results of the export jobs (`EXPORT_DIR`, proposal, SPECIFICATION.md 9.4); `None` =
+    /// `<LIBRARY_DIR>/.export`.
+    pub export_dir: Option<PathBuf>,
     pub web_port: u16,
     pub nmos_port: u16,
     pub mediamtx_rtsp_port: u16,
@@ -164,6 +168,13 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Where the export jobs put their results (SPECIFICATION.md 9.4).
+    pub fn export_dir(&self) -> PathBuf {
+        self.export_dir
+            .clone()
+            .unwrap_or_else(|| self.library_dir.join(".export"))
+    }
+
     /// Load from the process environment and an optional JSON file.
     pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
         let file_map = match file {
@@ -205,6 +216,7 @@ impl Settings {
         Ok(Settings {
             state_dir: path(&get, "STATE_DIR")?.unwrap_or_else(|| "/config".into()),
             library_dir: path(&get, "LIBRARY_DIR")?.unwrap_or_else(|| "/data/library".into()),
+            export_dir: path(&get, "EXPORT_DIR")?,
             web_port: port(&get, "WEB_PORT")?.unwrap_or(DEFAULT_WEB_PORT),
             nmos_port: port(&get, "NMOS_PORT")?.unwrap_or(DEFAULT_NMOS_PORT),
             mediamtx_rtsp_port: port(&get, "MEDIAMTX_RTSP_PORT")?
@@ -523,6 +535,7 @@ mod tests {
         let s = Settings::from_sources(env(&[]), None).unwrap();
         assert_eq!(s.state_dir, PathBuf::from("/config"));
         assert_eq!(s.library_dir, PathBuf::from("/data/library"));
+        assert_eq!(s.export_dir(), PathBuf::from("/data/library/.export"));
         assert_eq!(s.web_port, 8210);
         assert_eq!(s.nmos_port, 3362);
         assert_eq!(s.mediamtx_rtsp_port, 8974);

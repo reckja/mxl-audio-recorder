@@ -43,7 +43,7 @@ fn slot_frames(take: &Value, slot: &str) -> Value {
 }
 
 /// A rig with in-1 (stereo, armed) and in-2 (mono, armed), both connected.
-async fn rig() -> Rig {
+pub(super) async fn rig() -> Rig {
     let r = Rig::new().await;
     let a = r.new_input().await;
     let b = r.new_input().await;
@@ -59,7 +59,7 @@ async fn rig() -> Rig {
 
 /// A finished take written by hand into the library: `slot` with one channel of a known
 /// signal (`frames` samples, see `known_signal`).
-fn write_take(lib: &std::path::Path, id: &str, start: u64, slot: &str, frames: usize) {
+pub(super) fn write_take(lib: &std::path::Path, id: &str, start: u64, slot: &str, frames: usize) {
     use crate::engine::wav::{WavMeta, WavWriter, DEFAULT_MAX_FILE_BYTES};
     let dir = lib.join(id);
     std::fs::create_dir_all(&dir).unwrap();
@@ -84,7 +84,7 @@ fn write_take(lib: &std::path::Path, id: &str, start: u64, slot: &str, frames: u
 }
 
 /// 0.25 in the first quarter, -0.5 in the second, 0 after that, with a spike of 0.75 at the end.
-fn known_signal(frames: usize) -> Vec<f32> {
+pub(super) fn known_signal(frames: usize) -> Vec<f32> {
     (0..frames)
         .map(|i| {
             if i == frames - 1 {

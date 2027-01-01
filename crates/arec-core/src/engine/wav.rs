@@ -56,7 +56,7 @@ pub struct WavWriter {
     data_size_pos: u64,
 }
 
-fn xml_escape(s: &str) -> String {
+pub(crate) fn xml_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -87,7 +87,7 @@ fn ixml(meta: &WavMeta) -> String {
 }
 
 /// (year, month, day) of a day count since 1970-01-01 (proleptic Gregorian).
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -100,7 +100,7 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn put_str(buf: &mut Vec<u8>, s: &str, len: usize) {
+pub(crate) fn put_str(buf: &mut Vec<u8>, s: &str, len: usize) {
     let b = s.as_bytes();
     let n = b.len().min(len);
     buf.extend_from_slice(&b[..n]);
@@ -131,7 +131,7 @@ fn bext(meta: &WavMeta) -> Vec<u8> {
     b
 }
 
-fn chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
+pub(crate) fn chunk(out: &mut Vec<u8>, id: &[u8; 4], body: &[u8]) {
     out.extend_from_slice(id);
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(body);

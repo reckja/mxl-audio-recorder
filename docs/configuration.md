@@ -47,6 +47,7 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 |---|---|---|---|
 | `STATE_DIR` | `/config` | text, must be writable (else exit 78) | Holds `inputs.json` (input slots), `connections.json` (active IS-05 connections), `node-id` (NMOS node ID when no seed is set), `downmix.json` (monitoring downmix preset, absent = BS.775) and `mediamtx.yml` (generated configuration of the built-in MediaMTX). Will hold more state later |
 | `LIBRARY_DIR` | `/data/library` | text | Holds the recordings: `<take-id>/take.json` and one WAV per channel. Created if missing; must be writable, else `/readyz` is 503 |
+| `EXPORT_DIR` | `<LIBRARY_DIR>/.export` (proposal) | text | Results of the export jobs, one directory `<job-id>/` per job with the audio files and `job.json`. Created when needed; a dot directory so that the library does not read it as a take. Jobs are removed 24 hours after they end |
 | `WEB_PORT` | `8210` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available) | integer 1 to 65535 | Port of the HTTP server (binds `0.0.0.0`) |
 | `NMOS_PORT` | `3362` | integer 1 to 65535 | Port of the NMOS Node and Connection API (binds `0.0.0.0`; bind failure exit 75). An NMOS WebSocket on `NMOS_PORT` + 1 (3363) is not provided: `mxl-nmos` has none (`TODO_`) |
 | `MEDIAMTX_RTSP_PORT` | `8974` | integer 1 to 65535 | Built-in MediaMTX only (no `PREVIEW_PUBLISH_URL`): RTSP, bound to `127.0.0.1`. A taken port exits 75 (only when the program exists) |

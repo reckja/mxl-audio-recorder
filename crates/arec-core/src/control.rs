@@ -59,6 +59,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+mod exports;
 mod monitoring;
 mod project;
 
@@ -485,6 +486,7 @@ pub struct Recorder {
     state_dir: PathBuf,
     library_dir: PathBuf,
     project: Mutex<ProjectStore>,
+    exports: crate::export::ExportManager,
     peaks: PeakCache,
     recording: Mutex<Option<RecordingJson>>,
     takes_total: AtomicU64,
@@ -536,6 +538,10 @@ impl Recorder {
             tracing::error!("{e}; ring recording starts with its defaults");
             RingSettings::default()
         });
+        let exports = crate::export::ExportManager::new(
+            crate::export::ExportConfig::new(cfg.export_dir()),
+            Arc::new(exports::EngineProbe(engine.clone())),
+        );
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (closing, _) = watch::channel(false);
         let status = Arc::new(engine.status());
@@ -556,6 +562,7 @@ impl Recorder {
             state_dir: cfg.state_dir.clone(),
             library_dir: cfg.library_dir.clone(),
             project: Mutex::new(project),
+            exports,
             peaks: PeakCache::new(cfg.state_dir.join("peaks")),
             recording: Mutex::new(None),
             takes_total: AtomicU64::new(0),
@@ -576,6 +583,12 @@ impl Recorder {
         });
         recorder.check_dirs();
         recorder.project_sync();
+        let weak = Arc::downgrade(&recorder);
+        recorder.exports.set_sink(Arc::new(move |v| {
+            if let Some(r) = weak.upgrade() {
+                r.publish(v);
+            }
+        }));
         let weak = Arc::downgrade(&recorder);
         recorder.app.set_metrics_provider(Arc::new(move || {
             weak.upgrade()
@@ -1248,6 +1261,8 @@ impl Recorder {
                 tracing::warn!("the MediaMTX child did not stop within the shutdown timeout");
             }
         }
+        // A running export stops at its next block.
+        self.exports.shutdown();
         let running = lock(&self.recording).as_ref().map(|r| r.take_id.clone());
         let engine = self.engine.clone();
         let job = tokio::task::spawn_blocking(move || engine.shutdown());

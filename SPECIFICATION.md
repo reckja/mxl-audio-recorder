@@ -704,7 +704,8 @@ Entscheidungen dieses Abschnitts; was hier nicht steht, gilt wie in 8.1.
 ## 9. Export und Projekt
 
 - Export der Spuren nach **Mehrkanal-BWF** und **RF64 WAV** (Milestone 11). Metadaten
-  (bext, iXML): TODO_. Für Ambisonics (2.1) wird der Formatname im iXML geschrieben.
+  (bext, iXML): 9.3 (Vorschlag). Für Ambisonics (2.1) wird der Formatname im iXML geschrieben.
+  Renderer und Job-Schnittstelle (nur Backend): 9.3 und 9.4.
 - Das ganze **Projekt** lässt sich als JSON exportieren und importieren, wie beim
   Audioplayer. Das Audio kommt als ZIP dazu. Die Audioformate gehen bis 7.1.4, inklusive
   3.0, 4.0 Quadro, 4.0 Ambisonics und 7.1. Zusammenhang mit
@@ -728,7 +729,188 @@ Entscheidungen dieses Abschnitts; was hier nicht steht, gilt wie in 8.1.
 - Der Export läuft **gedrosselt mit niedriger Priorität** und **pausiert bei vollem
   Schreibpuffer**. Die **Aufnahme hat Vorrang** (V12: Audio-Thread schreibt nie selbst auf
   Platte).
-- Konkrete Drosselung (Rate, Threads): TODO_.
+- Konkrete Drosselung (Rate, Threads): Vorschlag in 9.4 ("Drosselung"), Werte `TODO_`
+  (Messung auf der Plattform).
+
+### 9.3 Renderer (Entwurf, Milestone 11, nur Backend)
+
+Alles in 9.3 und 9.4 ist ein **Vorschlag**, solange Jan es nicht bestätigt. Die Oberfläche
+(`web/`) wird später angebunden. Der Export liest das **Projekt** (12.7) als Momentaufnahme
+beim Start des Jobs und die Audiodateien der Takes (`LIBRARY_DIR`); er verändert keines von
+beiden (9.1: Kopie). Später geänderte Clips wirken nicht auf einen laufenden Job.
+
+**Ausgabedateien.** Je Spur und Abschnitt eine Datei mit den Kanälen der Spur in der
+Reihenfolge von 2.1 (Mono: Mono, Stereo: Stereo, alle anderen Formate einschliesslich
+`n<N>`: eine Mehrkanaldatei). Mit `split:"channel"` (Vorschlag) stattdessen eine
+Mono-Datei je Kanal. Abtastrate 48 kHz.
+
+- **Container:** WAV mit BWF-Chunks, Reihenfolge `fmt `, `bext`, `iXML`, `data`, danach
+  optional `cue ` und `LIST adtl` (Marker). Bis zwei Kanäle und 16 Bit: `fmt ` als PCM
+  beziehungsweise IEEE-Float (Format 1 und 3); sonst `WAVE_FORMAT_EXTENSIBLE` mit
+  Kanalmaske: 3.0 = 0x7, 4.0 Quadro = 0x33, 5.1 = 0x3F, alle anderen 0 (nicht festgelegt).
+  Für 7.1 (Spec-Reihenfolge `Lss Rss Lrs Rrs`) gibt es keine Maske, die diese
+  Reihenfolge wiedergibt (0x63F liest die Kanäle 5 und 6 als rückwärtige Lautsprecher);
+  die Kanalnamen stehen im iXML (`TODO_`: Bestätigung).
+- **RF64:** Mit `container:"auto"` (Vorgabe) schreibt der Renderer RIFF, solange die ganze Datei
+  höchstens 4 GiB minus 64 KiB (0xFFFF0000 Byte) gross ist, sonst **RF64** (`RF64`, `ds64`
+  mit 64-Bit-Grössen, Grösse 0xFFFFFFFF in RIFF-Kopf und `data`). `container:"rf64"` erzwingt RF64.
+  Die Länge steht vorab fest (Bereich x Kanäle x Bytes), die Kopfzeile ist beim Schreiben
+  schon endgültig.
+- **Bit-Tiefe** `bitDepth`: 16, **24 (Vorgabe, wie im Prototyp)** oder 32 (IEEE-Float). Bei
+  16 und 24 Bit ist die Umrechnung aus float32 eine Reduktion: **TPDF-Dither** (Vorgabe
+  `dither:"tpdf"`, Dreieck-Verteilung von +-1 LSB aus zwei Gleichverteilungen, deterministischer
+  Zufallsgenerator je Datei), Rundung auf die nächste Stufe, Begrenzung auf den Bereich der
+  Ganzzahl (Zähler `clippedSamples` im Job). `dither:"none"` schaltet den Dither ab. Bei 32 Bit
+  Float: kein Dither, keine Begrenzung, Werte über 1 bleiben erhalten, ohne Gain und Fade
+  sind die Proben **bitgleich** zur Quelle.
+
+**Signalweg je Spur, Kanal und Abschnitt** (Reihenfolge; Vorschlag):
+
+1. **Clip-Auswahl:** alle Clips der Spur, die den Abschnitt schneiden. Nicht hörbar und damit
+   ausgeschlossen: Clips mit `muted` und **schlechte** Clips (`bad` des Clips, sonst `bad` des Takes,
+   5.1), ausser bei `includeBad:true` (Vorgabe false).
+2. **Quelle:** je Quellkanal aus `clip_sources` (12.7): Slot, Kanal der Datei `<slot>_<NN>.wav`
+   (mehrere Teile `_p<N>` zählen als eine durchgehende Datei), Kanalzeile der Spur = Ausgabekanal.
+   Die Probe zur Zeit `t` ist die Quellprobe bei `srcOffset + (t - start) - chOffset[Zeile]`
+   (relativ zum Take-Start); ausserhalb der Datei und in Lücken: **Stille**. Der Clip selbst
+   gilt von `start` bis `start + dur`.
+3. **Clip-Gain** `gainDb` und **Fades** (`fadeIn`, `fadeOut` auf `dur/2` begrenzt). Formen wie im
+   Prototyp, mit `x` von 0 (stumm) bis 1 (voll): `fast` = 1-(1-x)^2, `linear` = x, `slow` = x^2,
+   `smooth` = x^2 (3-2x); beim Fade-out läuft `x` rückwärts.
+4. **Summe:** Clips, die sich auf derselben Kanalzeile überlappen (nach einem Import oder
+   Überschreib-Schnitt möglich), werden addiert.
+5. **Bereichs-Hüllkurven** `envs` (12.7): Gain und Fades im Bereich [a, b) auf das Summensignal aller
+   Spuren; mehrere Hüllkurven multiplizieren sich. Das ist die Reihenfolge nach den Clip-Werten
+   (in 12.7 war sie offen).
+6. **Mute und Solo** je Spur (Vorgabe `applyMuteSolo:true`): gibt es eine Spur mit Solo, sind nur
+   Spuren mit Solo hörbar, sonst alle ohne Mute. Nicht hörbare Spuren werden **nicht
+   geschrieben** und stehen in `skipped[]` (`muted` oder `not_soloed`).
+7. Umrechnung auf die Bit-Tiefe (oben). Ein Normalisieren gibt es im Export nicht: die Bereichsfunktion
+   `normalize` (12.7) ändert `gainDb` im Projekt und wirkt so im Export.
+
+**Bereich und Abschnitte** (9.1). Zeiten sind absolute Frames (12.7). `range.kind`:
+`all` (von der frühesten Clip-Grenze der gewählten hörbaren Spuren bis zur spätesten), `free`
+und `selection` (`a`, `b`), `markers` (`from` und `to`, Marker-Ids, `to` nach `from`) und
+`sections` (Liste von Marker-Ids; jeder Abschnitt geht vom Marker bis zum nächsten Marker
+des Projekts in der Zeit; der letzte Marker hat keinen Abschnitt). Abschnitte ausserhalb der Clips
+sind Stille. Ein Abschnitt hat mindestens 1 Frame.
+
+**Dateinamen.** Erlaubt: `A-Z a-z 0-9 ä ö ü Ä Ö Ü _ . -`, alles andere wird `_` (wie im Prototyp).
+`<Abschnitt>_<Spur>.wav`, bei genau einem Abschnitt der Arten `all`, `free`, `selection` nur
+`<Spur>.wav`. Abschnittsname: Markername (bei `sections` und `markers` der Name des Startmarkers),
+`Session` (`all`), `Bereich` (`selection`), `Zeit_<a>-<b>s` (`free`, Sekunden, höchstens 3
+Nachkommastellen). Mit `split:"channel"` folgt `_<Kanalname>` (Kanalnamen unten). **Doppelte Namen
+(Lösung für `TODO_` in 9.1, Vorschlag):** ab der zweiten gleichnamigen Datei wird `_2`, `_3` vor
+`.wav` angehängt (ohne Beachtung der Gross-/Kleinschreibung).
+
+**Kanalnamen** (für iXML und `split:"channel"`): die Namen aus 2.1 (`M`, `L`, `R`, `C`, `LFE`,
+`Ls`, `Rs`, `Lss`, ...; `W Y Z X` bei Ambisonics; `1` bis `N` bei `n<N>`). Für die vier Höhenkanäle
+von 5.1.4 und 7.1.4 (2.1: `TODO_`) gilt vorläufig `H1` bis `H4`.
+
+**Metadaten:**
+
+- `bext`: `Description` = Abschnittsname und Spurname; `Originator` = `aRec`;
+  `OriginationDate`/`OriginationTime` = Start des Jobs (UTC); `TimeReference` = **absoluter
+  Sample-Index des ersten Frames der Datei** (Start `a` des Abschnitts, wie A3 der Aufnahme:
+  Plattform-Uhr, nicht "seit Mitternacht"); BWF-Version 1.
+- `iXML` (Version 1.5): `TAPE` = Abschnittsname, `NOTE`, `SPEED` (`FILE_SAMPLE_RATE`,
+  `AUDIO_BIT_DEPTH`), `TRACK_LIST` mit `TRACK_COUNT` und je Kanal `CHANNEL_INDEX`, `INTERLEAVE_INDEX`,
+  `NAME` (`<Spurname> <Kanalname>`, bei Mono nur der Spurname). Dazu ein `USER`-Block mit den
+  Feldern `AREC_TRACK_FORMAT` (Format-Kennung aus 2.1) und, **für Ambisonics**,
+  `AREC_AMBISONICS_ORDER` (1), `AREC_AMBISONICS_CHANNEL_ORDER` (`ACN W Y Z X`) und
+  `AREC_AMBISONICS_NORMALIZATION` (`SN3D`). Diese Feldnamen sind ein **Vorschlag** und lösen
+  das `TODO_` aus 2.1 nur vorläufig.
+- **Marker** (`markers:"cue"`, Vorgabe `"none"`): je Marker, der im Abschnitt liegt (a <= t <= b), ein
+  Eintrag in `cue ` und ein `labl` in `LIST adtl`, Position in Frames ab Dateianfang. Ein CSV
+  der Marker gibt es nicht (Format von 6.4 ist `TODO_`).
+
+### 9.4 Export-API (Entwurf, Milestone 11)
+
+Der Export ist ein **Job**: `POST /api/v1/exports` legt ihn an und kehrt sofort zurück; ein
+Arbeits-Thread (`arec-export`) rendert die Dateien nacheinander, **ein Job zugleich**, weitere
+warten in einer Warteschlange (höchstens 4 wartende Jobs, sonst 409 `export_queue_full`).
+Der Export ist nur im **Edit-Modus** anlegbar (409 `show_mode`, 9.2); Abfragen, Abbrechen,
+Löschen und Herunterladen gehen auch im Show-Modus.
+
+`POST /api/v1/exports`, Body (alle Felder optional ausser `range`; unbekannte Felder: 400):
+
+```json
+{
+  "tracks": ["in-1", "in-2"], "groupId": null,
+  "range": {"kind": "sections", "markers": ["m1", "m2"]},
+  "bitDepth": 24, "dither": "tpdf", "split": "track", "container": "auto",
+  "markers": "none", "includeBad": false, "applyMuteSolo": true
+}
+```
+
+- `tracks` (Spur-Ids) und `groupId` schliessen sich aus (400); ohne beide alle Spuren.
+  `range`: wie in 9.3. `includeRunning` (Vorgabe true): enthält während der Aufnahme den laufenden
+  Take "bis jetzt" (9.2, siehe unten).
+- Die Antwort ist 201 mit dem **Job**. Zur Prüfung beim Anlegen: unbekannte Spur oder Marker,
+  `a` >= `b`, ungültiger Wert (400 `invalid_request`), nichts zu exportieren (keine hörbare Spur,
+  kein Abschnitt: 400 `nothing_to_export`), Marker-Bereich ohne Frames.
+
+**Job:**
+
+```json
+{
+  "id": "<32 Hex-Zeichen>", "state": "running", "createdUnix": 1798761600,
+  "startedUnix": 1798761601, "finishedUnix": null, "options": {},
+  "progress": {"framesDone": 0, "framesTotal": 0, "fraction": 0.0, "filesDone": 0,
+               "filesTotal": 0, "current": null},
+  "throttled": false, "recording": false, "estimatedBytes": 0,
+  "files": [{"name": "Session_Stage.wav", "track": "in-1", "section": "Session",
+             "channels": 2, "bitDepth": 24, "frames": 0, "bytes": 0, "rf64": false,
+             "state": "pending"}],
+  "skipped": [{"track": "in-3", "reason": "muted"}],
+  "clippedSamples": 0, "error": null
+}
+```
+
+- `state`: `queued`, `running`, `done`, `failed`, `cancelled`. `files[].state`: `pending`,
+  `writing`, `done`. `files[].bytes` ist die endgültige Grösse (steht vorab fest).
+  `error` bei `failed`: `{code, message}` mit `source_missing` (Take fehlt in der Bibliothek,
+  ist nicht fertig oder die Datei fehlt), `io_error` (auch voller Datenträger) und
+  `interrupted` (Neustart während des Jobs). Ein fehlgeschlagener oder abgebrochener Job lässt
+  **keine** halb geschriebenen Dateien zurück.
+- `progress.fraction` = `framesDone` / `framesTotal` (Frames aller Ausgabedateien, nicht
+  Kanäle x Frames).
+
+| Methode und Pfad | Wirkung |
+|---|---|
+| `POST /api/v1/exports` | legt den Job an (oben); 201 |
+| `GET /api/v1/exports` | `{exports:[job]}`, älteste zuerst |
+| `GET /api/v1/exports/{id}` | der Job (Fortschritt durch Abfragen); 404 |
+| `POST /api/v1/exports/{id}/cancel` | bricht einen wartenden oder laufenden Job ab; Antwort: der Job (ein laufender endet beim nächsten Block, `state` wird dann `cancelled`, halb geschriebene Dateien sind gelöscht); 409 `export_finished` bei einem beendeten Job |
+| `DELETE /api/v1/exports/{id}` | löscht den Job und seine Dateien (ein laufender wird zuerst abgebrochen); 204 |
+| `GET /api/v1/exports/{id}/files/{name}` | eine Ergebnisdatei (`audio/wav` als Anhang); 404, 409 `export_not_done` |
+| `GET /api/v1/exports/{id}/download` | alle Ergebnisdateien als ZIP (`application/zip`, ohne Kompression, ZIP64 bei Bedarf), gestreamt; 409 `export_not_done` |
+
+**WebSocket** (12.3): `{"type":"export","event":"state"|"progress","job":{...}}`: `state` bei jedem
+Wechsel von `state` (auch Anlegen und Löschen: `event:"state"` mit `state:"deleted"` im Job-Objekt),
+`progress` höchstens 4 Mal je Sekunde.
+
+**Ablage und Aufräumen.** Ergebnisse liegen in `EXPORT_DIR/<id>/` (11, Vorschlag), dort auch
+`job.json` (Job nach dem Ende; ohne die Datei gilt das Verzeichnis beim Start als unterbrochen und
+wird gelöscht; Jobs, die bei einem Neustart `queued` oder `running` waren, sind danach
+`failed` mit `interrupted`). Beendete Jobs (`done`, `failed`, `cancelled`) löscht das Backend
+**24 Stunden nach dem Ende** samt Dateien (Vorschlag, `TODO_` Bestätigung); sofortiges Löschen per `DELETE`.
+Der Export schreibt nie nach `LIBRARY_DIR/<take>` und nie in `STATE_DIR`.
+
+**Drosselung und Vorrang der Aufnahme (9.2, Vorschlag, Werte `TODO_`).**
+
+- Der Arbeits-Thread läuft mit niedrigster Priorität (Linux: `nice` 19 und E/A-Klasse "idle", falls das
+  System es erlaubt; sonst nur `nice`), nie im Audio-Thread und nie im Schreib-Thread der Aufnahme.
+- Der Speicherbedarf ist unabhängig von der Dateigrösse: der Renderer arbeitet in Blöcken von 16384 Frames
+  (je Kanal) und hält keine ganze Datei im Speicher.
+- **Während einer Aufnahme** (`recording` im Job true): Ausgaberate höchstens **16 MiB/s**, und der
+  Job **pausiert** (`throttled` true), solange der Füllstand des Schreibpuffers (8.3) **0,5** erreicht
+  oder überschreitet, bis er unter **0,25** fällt. Ausserhalb der Aufnahme keine Ratenbegrenzung.
+- Während der Aufnahme ist der **laufende Take** exportierbar, soweit er schon gespeichert ist:
+  der Renderer bildet die virtuellen Clips von 12.7 (Dauer = bis zum Start des Jobs geschriebene Frames,
+  höchstens das, was die Dateien nach dem letzten Schreiben des Kopfs enthalten) und liest
+  die Dateien des Takes direkt aus dem Verzeichnis. Die Spur muss im Projekt existieren; Mute, Solo und
+  Hüllkurven gelten wie sonst.
 
 ## 10. Betriebsarten
 
@@ -759,6 +941,7 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 |---|---|
 | STATE_DIR | /config (MUSS beschreibbar sein, sonst Exit 78; enthält `inputs.json`, `connections.json`, `ring.json`, `node-id`) |
 | LIBRARY_DIR | /data/library |
+| EXPORT_DIR | `<LIBRARY_DIR>/.export` (Vorschlag, Milestone 11, 9.4): Ergebnisse der Export-Jobs, je Job ein Verzeichnis `<id>/`. Wird bei Bedarf angelegt; ein Punkt-Verzeichnis, damit die Bibliothek es nicht als Take liest. Nicht beschreibbar: der Job scheitert mit `io_error`, der Dienst startet trotzdem |
 | WEB_PORT | 8210 (Entscheidung von Jan, 31.12.2026; gegen die Port-Übersicht des Stacks prüfen) |
 | NMOS_PORT | 3362 (Entscheidung von Jan, 31.12.2026). Ein NMOS-WebSocket auf `NMOS_PORT`+1 = 3363 war vorgesehen; `mxl-nmos` v0.1.2 bietet keinen, Stand Milestone 2 ist er nicht umgesetzt (`TODO_`: nötig?) |
 | MEDIAMTX_RTSP_PORT, MEDIAMTX_WHEP_PORT, MEDIAMTX_ICE_UDP_PORT | 8974, 8619, 8219 (nur eingebauter MediaMTX; Entscheidung von Jan, 31.12.2026) |
@@ -860,7 +1043,7 @@ Allgemein:
   Prototyp `web/` (`armed`, `nameUser`, Format-Kennungen `mono`, `stereo`, `3.0`, `4.0`,
   `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>`; `amb1` wird nie automatisch vergeben, 3.6).
 - Die **Spur der Oberfläche ist der Eingangs-Slot**: `id` = Slot-Schlüssel `in-<n>` (3.6).
-  Gruppen, Clips, Marker und Edit-Liste: 12.7. Den Export gibt es noch nicht (Milestone 11).
+  Gruppen, Clips, Marker und Edit-Liste: 12.7. Export-Jobs: 9.4 (`/exports`).
 - Fehler: `{"error":{"code":"<kennung>","message":"<Text, englisch>"}}`. Statuscodes: 400
   `invalid_request`, 404 `not_found`, 409 Sperre oder Zustandskonflikt (`show_mode`, `armed`,
   `recording`, `already_recording`, `not_recording`, `nothing_armed`, `take_exists`,
@@ -970,6 +1153,7 @@ freier Speicher geteilt durch die Datenrate (so lange hätte die Aufnahme ohne R
   | `meters` | `{inputs:{"in-1":{peakDb:[..], rmsDb:[..]}}}` je verbundenem Eingang, ein Wert pro Kanal in dBFS (Untergrenze -120), etwa **20 Hz**; keine Nachricht, solange nichts verbunden ist. `peakDb` ist die Spitze seit der vorigen Nachricht, `rmsDb` der RMS der letzten 100 ms (Engine) |
   | `status` | etwa 1 Hz: `{status{connectedChannels, armedUnconnected, writeBufferFill, freeBytes}, inputs:{"in-1":{live{...}, thruLive{...}}}, ring{...}}` (Lücken-Zähler, Schreibpuffer, freier Speicher, Durchschleif-Ausgang, Status der Ringaufnahme wie `ring.status`) |
   | `ring` | `{event, ring}`: `event` = `config` (Einstellung geändert) oder `segment` (neues Segment, Segment gelöscht); `ring` wie in `GET /api/v1/ring` (Vorschlag, 3.1) |
+  | `export` | `{event, job}`: `event` = `state` oder `progress` (höchstens 4 Mal je Sekunde); `job` wie in 9.4 (Vorschlag) |
 
 - Die Pegel von 8.1 (10 Hz) gelten für das Mithören; für die Meter der Oberfläche gilt hier 20 Hz
   (Auftrag Milestone 3, `TODO_` bestätigen).
@@ -988,8 +1172,8 @@ freier Speicher geteilt durch die Datenrate (so lange hätte die Aufnahme ohne R
 - Authentisierung über `API_TOKEN`: Vorschlag in 14.1. Offen bleiben CORS (nicht nötig, solange die
   Oberfläche vom selben Port kommt, 12.6), Begrenzung der Clients, Ratenbegrenzung
   fehlgeschlagener Versuche, mehrere Tokens und Rollen.
-- Gruppen, Clips, Marker und Edit-Liste: 12.7. Export, Formatwahl für nicht verbundene Slots und
-  Timecode: spätere Milestones. Das Mithören (`/monitor`, `/downmix`, WHEP) ist in Milestone 10
+- Gruppen, Clips, Marker und Edit-Liste: 12.7. Export: 9.3 und 9.4 (Entwurf, Milestone 11, Backend).
+  Formatwahl für nicht verbundene Slots und Timecode: spätere Milestones. Das Mithören (`/monitor`, `/downmix`, WHEP) ist in Milestone 10
   im Backend umgesetzt (8.1.2).
 - Einbettung als Widget nur gemäss `WIDGET_FRAME_ANCESTORS`.
 
@@ -1085,7 +1269,7 @@ der Oberfläche):
   Versatz `chOffset` (Export, 9).
 - `markers[]`: `{id, t, name, takeId?}`. `envs[]`: Bereichs-Hüllkurven `{id, a, b, gainDb, fadeIn,
   fadeOut, inShape, outShape}` (4.1, 6.6; gelten wie im Prototyp für alle Spuren; in der
-  Exportabfolge nach den Clip-Werten, Reihenfolge `TODO_` im Export-PR).
+  Exportabfolge nach den Clip-Werten, 9.3).
 - Ids: `g<N>` (Gruppe), `clip<N>`, `m<N>` (Marker), `env<N>`, aus dem Zähler `nextId`
   (wächst nur). Take-Ids und Spur-Ids kommen aus der Aufnahme (3, 12.2).
 
@@ -1103,7 +1287,7 @@ der Oberfläche):
   werden auf `dur/2` begrenzt. Clip-Grenzen MÜSSEN in der Quelle liegen: für jeden Quellkanal
   gilt `srcOffset + dur` <= Ende der Datei(en), `srcOffset` >= Anfang der Datei(en) (relativ zum
   Take-Start; ein später scharf geschalteter Slot beginnt später, 3.6). Der Versatz
-  `chOffset` wird dabei nicht berücksichtigt (`TODO_`: der Export füllt Lücken mit Stille).
+  `chOffset` wird dabei nicht berücksichtigt (der Export füllt Lücken mit Stille, 9.3).
 - **Keine Überlappung**: zwei Clips derselben Spur dürfen sich in der Zeit nicht überschneiden,
   wenn sie eine gemeinsame Kanalzeile belegen (Zeilen = Kanäle der Spur ohne `chTaken`).
   Verletzung: 409 `target_busy`. Gilt für jede Änderung eines Clips (Verschieben, Trimmen,
@@ -1386,12 +1570,15 @@ Technisch offen (`TODO_`):
 - Projekt (12.7): Bestätigung des Modells und der Feldnamen, Zeit relativ zu einem Projektanfang in der
   Oberfläche, Take-Automatik aus ("an den letzten Take anhängen", 5), Clips eines später scharf geschalteten
   Slots während der Aufnahme (eigener Startindex), Wellenform des laufenden Takes, Versatz `chOffset`
-  in der Grenzprüfung, Reihenfolge von Clip-Werten und Bereichs-Hüllkurven im Export, Import/Export des
+  in der Grenzprüfung, Import/Export des
   Projekts mit Audio-ZIP (9), Undo-Tiefe und -Persistenz (Vorschlag 200, im Speicher)
 - Durchschleifen: Latenz und Umschalten während der Aufnahme (3.4)
 - Schutz guter Takes bei gemischtem Clip-Status (5.1)
 - Lernen: Ablage der Zuordnungen, Abgleich mit aPlay, Benutzen im Show-Modus (6.7)
-- Export: Drosselung (9.2), Dateinamen bei doppelten Markernamen (9.1)
+- Export (Vorschlag 9.3, 9.4, Bestätigung durch Jan): Drosselwerte (9.2, 9.4), Kanalmaske und Reihenfolge 7.1 sowie
+  5.1.4/7.1.4 (2.1), iXML-Feldnamen für Ambisonics und `USER`-Block, Vorgabe 24 Bit, schlechte Clips
+  ausgeschlossen, nicht hörbare Spuren nicht geschrieben, Aufbewahrung 24 h, `EXPORT_DIR`;
+  Projekt-JSON mit Audio-ZIP und CSV-Format der Marker (9) bleiben offen
 - Handbuch: Ablage der Dateien (13.1)
 
 Vorschlag, noch nicht entschieden:

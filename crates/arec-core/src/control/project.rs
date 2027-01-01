@@ -103,6 +103,43 @@ impl Recorder {
         v
     }
 
+    /// The virtual clips of the running take, one per recording slot (12.7).
+    pub(crate) fn live_clips(&self) -> Vec<Clip> {
+        let Some(rec) = self.recording() else {
+            return Vec::new();
+        };
+        let status = lock(&self.status).clone();
+        let store = lock(&self.project);
+        let mut clips = Vec::new();
+        for s in status.slots.iter().filter(|s| s.armed && s.connected) {
+            let n = s.channels.max(1);
+            let track_fmt = store.project.track(&s.slot).map(|t| t.channels());
+            clips.push(Clip {
+                id: format!("live-{}-{}", rec.take_id, s.slot),
+                track_id: s.slot.clone(),
+                take_id: rec.take_id.clone(),
+                start: rec.start_index as i64,
+                dur: s.recorded_frames as i64,
+                src_offset: 0,
+                gain_db: 0.0,
+                ref_align: rec.start_index as i64,
+                ch_offset: vec![0; n],
+                color: None,
+                muted: false,
+                bad: None,
+                fade_in: 0,
+                fade_out: 0,
+                fade_in_shape: Default::default(),
+                fade_out_shape: Default::default(),
+                fmt: (track_fmt != Some(n)).then(|| super::format_id(n as u16)),
+                ch_taken: Vec::new(),
+                src: None,
+                live: true,
+            });
+        }
+        clips
+    }
+
     /// The whole project: the file form, the revision, and one virtual clip for every slot
     /// that is being recorded (12.7).
     pub fn project_json(&self) -> Value {
@@ -115,34 +152,8 @@ impl Recorder {
         v["revision"] = revision.into();
         v["canUndo"] = can.0.into();
         v["canRedo"] = can.1.into();
-        if let (Some(rec), Some(clips)) = (self.recording(), v["clips"].as_array_mut()) {
-            let status = lock(&self.status).clone();
-            let store = lock(&self.project);
-            for s in status.slots.iter().filter(|s| s.armed && s.connected) {
-                let n = s.channels.max(1);
-                let track_fmt = store.project.track(&s.slot).map(|t| t.channels());
-                let live = Clip {
-                    id: format!("live-{}-{}", rec.take_id, s.slot),
-                    track_id: s.slot.clone(),
-                    take_id: rec.take_id.clone(),
-                    start: rec.start_index as i64,
-                    dur: s.recorded_frames as i64,
-                    src_offset: 0,
-                    gain_db: 0.0,
-                    ref_align: rec.start_index as i64,
-                    ch_offset: vec![0; n],
-                    color: None,
-                    muted: false,
-                    bad: None,
-                    fade_in: 0,
-                    fade_out: 0,
-                    fade_in_shape: Default::default(),
-                    fade_out_shape: Default::default(),
-                    fmt: (track_fmt != Some(n)).then(|| super::format_id(n as u16)),
-                    ch_taken: Vec::new(),
-                    src: None,
-                    live: true,
-                };
+        if let Some(clips) = v["clips"].as_array_mut() {
+            for live in self.live_clips() {
                 clips.push(serde_json::to_value(&live).unwrap_or(Value::Null));
             }
         }
