@@ -587,3 +587,18 @@ html[data-theme=light] .meterbox .cliprow i:not(.on) { background: #c4c9d2; }
 .gconn.warn { color: #ff8a6b; font-weight: 600; }
 .minipop { max-height: calc(100vh - 16px); overflow-y: auto; }
 .gcount { white-space: nowrap; }
+
+/* Live-Modus (SPECIFICATION.md 13.2) */
+.liveconn { flex: none; margin-right: 4px; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--dim, #8b98a8); white-space: nowrap; }
+.liveconn .led { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; display: inline-block; }
+.liveconn.connected .led { background: #3fb950; }
+.liveconn.connecting .led { background: #e8a33d; }
+.liveconn.disconnected { color: #ff8a73; }
+.liveconn.disconnected .led { background: #d9482b; }
+.led.bad { background: #d9482b; }
+.cstat.pending { background: #e8a33d; box-shadow: 0 0 0 2px rgba(232,163,61,.22); }
+.cstat.err { background: #d9482b; box-shadow: 0 0 0 2px rgba(217,72,43,.25); }
+.soon { opacity: .45; cursor: not-allowed; }
+.tb.del { font-size: 13px; }
+.livetake .twall { margin-left: auto; }
+.livetake .tl1 { display: flex; gap: 6px; align-items: baseline; }

@@ -1,6 +1,8 @@
 import { FORMAT_CH, FORMAT_LABEL, type Env, type FadeShape, type Clip, type ClipCopy, type Format, type Group, type Level, type Marker, type Settings, type SigKind, type State, type Take, type Track, MAX_CONN_CH, formatForCh, type Sender } from './types';
 import { clamp, h01, hash32 } from './util';
 import type { Range } from './types';
+import type { BeInput, BeRecording } from './backend/api';
+import { liveGroup, trackFromInput } from './backend/map';
 
 let _id = 1000;
 export const uid = (p: string) => `${p}${++_id}`;
@@ -94,7 +96,8 @@ export type Action =
   | { type: 'add_marker'; t: number } | { type: 'del_marker'; id: string }
   | { type: 'take_resolve'; choice: 'keep' | 'bad' | 'delete'; text: string; note?: string }
   | { type: 'toggle_bad'; takeId: string } | { type: 'delete_take'; takeId: string }
-  | { type: 'toast'; msg: string }
+  | { type: 'toast'; msg: string; ms?: number }
+  | { type: 'live_state'; inputs: BeInput[]; mode: 'edit' | 'show'; rec: BeRecording | null; elapsed: number; now: number }
   | { type: 'goto'; t: number; now: number };
 
 /** Leer = weder Clips auf der Timeline noch Kanaldaten dieser Spur in irgendeinem Take der Library */
@@ -106,7 +109,7 @@ const REC_LOCKED = new Set<string>(['delete_take', 'delete_lib_take', 'arm_all',
 /** Bearbeitung: im Edit-Mode auch während der Aufnahme erlaubt (am Schnittcursor), im Show-Mode gesperrt */
 const REC_EDIT = new Set<string>(['split', 'delete_clips', 'duplicate', 'cut', 'paste', 'clip_edit', 'patch_clips', 'sync_clip', 'set_clip_color', 'move_to_track', 'drag_copy',
   'range_op', 'env_set', 'set_clip_bad', 'clip_fade', 'lib_insert', 'remove_take_from_timeline']);
-const T = (msg: string) => ({ msg, id: Date.now() + Math.random(), until: Date.now() + 2600 });
+const T = (msg: string, ms = 2600) => ({ msg, id: Date.now() + Math.random(), until: Date.now() + ms });
 
 /** Alle Clips, die in der Gruppenbearbeitung mit den gegebenen Clips verkettet sind */
 export function linked(s: State, ids: string[]): string[] {
@@ -833,9 +836,34 @@ export function reducer(s: State, a: Action): State {
       return { ...s, listen };
     }
     case 'listen_set': return { ...s, listen: { ...s.listen, [a.key]: { ...(s.listen[a.key] ?? { lvl: 0, pan: 0 }), ...a.patch } } };
-    case 'toast': return { ...s, toast: T(a.msg) };
+    case 'toast': return { ...s, toast: T(a.msg, a.ms) };
+    case 'live_state': return liveState(s, a);
   }
 }
+
+// ---------------------------------------------------------------- Live-Modus (Zustand vom Backend, SPECIFICATION.md 13.2)
+/** Anzeige-relevanter Teil eines Eingangs (Zähler ändern die Spur nicht, nur lastError) */
+const inputSig = (i: BeInput) => JSON.stringify([i.label, i.name, i.nameUser, i.format, i.channels, i.armed, i.armedUnconnected, i.connection, i.live?.lastError ?? null]);
+function liveState(s: State, a: Extract<Action, { type: 'live_state' }>): State {
+  const byId = new Map(s.tracks.map((t) => [t.id, t]));
+  const mapped = a.inputs.map((i) => { const old = byId.get(i.id); return old?.be && inputSig(old.be) === inputSig(i) ? old : trackFromInput(i, old); });
+  const same = mapped.length === s.tracks.length && mapped.every((t, k) => t === s.tracks[k]);
+  const tracks = same ? s.tracks : mapped;
+  let next: State = { ...s, tracks, groups: s.groups.length ? s.groups : [liveGroup()], mode: a.mode, timebase: 'rec', takes: s.takes.length ? [] : s.takes, clips: s.clips.length ? [] : s.clips, markers: s.markers.length ? [] : s.markers };
+  if (a.rec) {
+    const t0 = a.now - a.elapsed * 1000;
+    if (!s.recording || s.recording.takeId !== a.rec.takeId) {
+      const trackIds = tracks.filter((t) => t.armed && t.be && (t.be.connection.state === 'connected' || t.be.connection.state === 'no_signal')).map((t) => t.id);
+      next = { ...next, recording: { takeId: a.rec.takeId, start: 0, origStart: 0, trackIds, ring: false }, playing: true, playFrom: 0, playStartedAt: t0, cursor: 0, selClips: [] };
+    } else if (Math.abs(s.playStartedAt - t0) > 250) next = { ...next, playStartedAt: t0 };
+  } else if (s.recording) {
+    next = { ...next, recording: null, playing: false, cursor: Math.max(0, (a.now - s.playStartedAt) / 1000), cutCursor: null };
+  }
+  return next;
+}
+/** Startzustand im Live-Modus: leer, bis der Server den Zustand liefert (keine Demodaten) */
+export const liveSeed = (): State => ({ ...seedState(), groups: [], tracks: [], clips: [], takes: [], markers: [], cursor: 0, timebase: 'rec' });
+export const initLiveHist = (): Hist => ({ s: liveSeed(), past: [], future: [], key: '', at: 0 });
 
 // ---------------------------------------------------------------- Seed
 export function seedState(): State {

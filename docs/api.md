@@ -76,3 +76,13 @@ curl -s -X POST http://192.0.2.10:8210/api/v1/transport/stop
 
 (`192.0.2.10` is a documentation address.) Connecting an input to an MXL flow is done over
 NMOS (IS-05) on `NMOS_PORT`, not over this API.
+
+## Web UI (live mode)
+
+The web UI in `web/` uses this API when it is served from the same origin (it probes
+`GET /api/v1/version`, a JSON answer with `apiVersion` is required). It reads `state`, then follows
+the WebSocket, and calls `POST/PATCH/DELETE /inputs`, `POST /inputs/arm`, `PUT /mode`,
+`POST /transport/record|stop`, `GET /takes` and `DELETE /takes/{id}`. Recording time is taken from
+`live.recordedFrames` (48 kHz), the meters show `peakDb`, `writeBufferFill` is read as a fraction
+0 to 1. Everything else in the UI stays local and is greyed out ("follows in a later version").
+See SPECIFICATION.md 13.2.

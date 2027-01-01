@@ -1,19 +1,22 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { useApp } from './ctx';
 import { LOCK_MSG } from './store';
+import { SOON_MSG, SOON_TOAST } from './backend/messages';
 
 interface BtnProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'title'> {
   locked?: boolean; active?: boolean; title?: string; kids?: ReactNode;
+  /** Live-Modus: Funktion ist noch nicht am Backend (ausgegraut, Hinweis statt Aktion) */ soon?: boolean;
 }
-export function Btn({ locked, active, title, className = '', onClick, children, ...rest }: BtnProps) {
+export function Btn({ locked, active, soon, title, className = '', onClick, children, ...rest }: BtnProps) {
   const { dispatch } = useApp();
   return (
     <button
       {...rest} type="button"
-      className={`${className} ${active ? 'on' : ''} ${locked ? 'locked' : ''}`.trim()}
-      aria-disabled={locked || undefined}
-      title={locked ? `${title ? title + ' – ' : ''}${LOCK_MSG}` : title}
-      onClick={(e) => { if (locked) { e.preventDefault(); dispatch({ type: 'toast', msg: LOCK_MSG }); return; } onClick?.(e); }}
+      className={`${className} ${active ? 'on' : ''} ${locked ? 'locked' : ''} ${soon ? 'soon' : ''}`.trim()}
+      aria-disabled={locked || soon || undefined}
+      data-soon={soon ? '' : undefined}
+      title={soon ? `${title ? title + ' – ' : ''}${SOON_MSG}` : locked ? `${title ? title + ' – ' : ''}${LOCK_MSG}` : title}
+      onClick={(e) => { if (soon) { e.preventDefault(); e.stopPropagation(); dispatch({ type: 'toast', msg: SOON_TOAST }); return; } if (locked) { e.preventDefault(); dispatch({ type: 'toast', msg: LOCK_MSG }); return; } onClick?.(e); }}
     >{children}</button>
   );
 }

@@ -1,3 +1,4 @@
+import type { BeInput } from './backend/api';
 export type StdFormat = 'mono' | 'stereo' | '3.0' | '4.0' | 'amb1' | '5.1' | '7.1' | '5.1.4' | '7.1.4';
 /** Standardformate oder ein Block "N ch" (n5, n7, n9 …) ohne Surround-Bedeutung der Kanäle */
 export type Format = StdFormat | `n${number}`;
@@ -37,6 +38,7 @@ export interface Track {
   id: string; name: string; format: Format; groupId: string; kind: SigKind; color?: string;
   armed: boolean; /** Durchschleifen: bei scharfer Spur geht der Eingang auf den Sender */ thru: boolean; mute: boolean; solo: boolean; monitor: boolean; expanded: boolean; input: string; /** verbunden mit (simulierte IS-05-Verbindung); null = nichts verbunden */ conn?: Sender | null; /** Name vom Benutzer vergeben (dann übernimmt die Verbindung den Sendernamen nicht) */ nameUser?: boolean;
   /** Mock-NMOS-UUID des Receivers (Zuordnung im Namen-CSV) */ nmos: string;
+  /** Live-Modus: der Eingang des Backends, aus dem die Spur stammt (sonst nicht gesetzt) */ be?: BeInput;
   /** eingeklappt zum schmalen Streifen (nur Clip-Titel) */ folded: boolean;
   /** eigene Zeilenhöhe in px (Ziehen am unteren Rand); sonst Standard */ height?: number;
 }
@@ -94,7 +96,7 @@ export interface State {
   timebase: Timebase;
   settings: Settings;
   takeDialog: null | { takeId: string };
-  confirm: null | { kind: 'edit_mode' } | { kind: 'delete_take'; takeId: string } | { kind: 'delete_lib_take'; takeId: string };
+  confirm: null | { kind: 'edit_mode' } | { kind: 'delete_take'; takeId: string } | { kind: 'delete_lib_take'; takeId: string } | { kind: 'delete_input'; id: string } | { kind: 'delete_live_take'; takeId: string };
   dialog: null | 'export' | 'license' | 'shortcuts' | 'project' | 'csv' | 'ring' | 'create_group' | 'create_track' | 'listen' | 'learn';
   toast: null | { msg: string; id: number; until: number };
   libHiddenGroups: string[]; hideBad: boolean; panelTab: 'library' | 'marker'; libNewestFirst: boolean;

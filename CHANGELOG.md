@@ -17,6 +17,22 @@ versioning follows SemVer.
 - `deploy/k8s/deployment.yaml` with the environment variables for a platform test,
   `deploy/compose.example.yaml`, and `docs/platform-test.md` (first test on the platform).
 
+### Added (milestone 4b: web UI connected to the backend, `web/` only)
+- **Live mode** of the web UI (SPECIFICATION.md 13.2): when `/api/v1/version` answers on the same
+  origin (JSON with `apiVersion`), the UI loads `GET /api/v1/state`, follows `/api/v1/ws` (reconnect
+  with backoff 0.5 s to 10 s, connection status in the header) and drives the backend: create,
+  rename, arm and delete inputs, "arm all", record and stop, edit/show mode, and the take library
+  (list, delete after confirmation). Live meters (`peakDb`) and the status bar (gaps, write
+  buffer, free space) come from the WebSocket. Backend errors (409/503 codes) are shown as
+  German/English messages. Without a backend (artifact, file, `vite dev`, or `?demo`) the UI
+  stays the simulated prototype, unchanged.
+- In live mode everything that is not at the backend yet (editing, clips, markers, groups,
+  export, ring recording, monitoring, playback, pass-through, mute, solo, CSV, project file,
+  take dialog) is greyed out with the tooltip "follows in a later version"; simulated displays
+  (CPU, RAM, "MXL flow connected") are not shown. The timeline shows no clips.
+- Tests: `web/test/live.cjs` (Playwright against `web/test/mock-backend.cjs`, a small
+  `node:http` mock with the API shapes of `docs/api.md`; no new dependency).
+
 ### Added (milestone 3: API and WebSocket, backend only)
 - The recording engine (milestone 1) is wired to the input registry and NMOS node (milestone 2)
   in the binary: `FlowAttach` on the engine, a real `ConnectionPolicy` (show mode, armed,
