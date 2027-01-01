@@ -1,4 +1,9 @@
+import { useState } from 'react';
 import { useApp } from './ctx';
+import { Modal } from './ui';
+import { submitToken, useAuth } from './backend/auth';
+import { ListenStatus } from './Listen';
+import { fmtDur } from './util';
 import { useLive } from './backend/live';
 import { t } from './i18n';
 
@@ -26,8 +31,30 @@ export function LiveStatusBar() {
       <span data-live-buf className={fill !== null && fill > 70 ? 'warnbuf' : ''} title={t('Füllstand des Schreibpuffers')}>{t('Schreibpuffer')} <b>{fill === null ? '–' : `${fill} %`}</b><i className="bufbar"><i style={{ width: `${fill ?? 0}%` }} /></i></span>
       <span data-live-free title={t('Freier Speicher im Aufnahmeverzeichnis')}>{t('Frei')}: <b>{gb(st?.freeBytes ?? null)}</b></span>
       {l.engine && !l.engine.available && <span className="warnbuf" data-live-engine title={l.engine.error ?? ''}>{t('Aufnahme-Engine nicht verfügbar')}</span>}
+      <ListenStatus />
+      {l.ring?.config.on && <span className="ringtag" data-live-ring title={t('Ringaufnahme ist eingeschaltet')}>RING{l.ring.status.windowFrames > 0 ? ` ${fmtDur(l.ring.status.windowFrames / 48000)}` : ''}{l.ring.status.limitExceeded ? ' !' : ''}</span>}
       <span className="grow" />
       <span className="dim" data-live-tag>{t('Live-Modus')}{l.version ? ` · aRec ${l.version}` : ''}</span>
     </footer>
+  );
+}
+
+/** Token der HTTP-Schnittstelle (API_TOKEN, SPECIFICATION.md 14.1): Passwortfeld, das Token bleibt nur in sessionStorage und wird nie angezeigt */
+export function TokenDialog() {
+  const a = useAuth();
+  const [v, setV] = useState('');
+  if (!a.asking) return null;
+  const go = () => { if (v.trim()) { submitToken(v); setV(''); } };
+  return (
+    <Modal title={t('Token erforderlich')} width={440}>
+      <div data-token-dialog>
+        <p>{t('Das Backend ist mit einem Token geschützt (API_TOKEN). Bitte das Token eingeben; es wird nur für diese Browser-Sitzung gemerkt.')}</p>
+        {a.rejected && <div className="note warnnote" data-token-error role="alert">{t('Token fehlt oder wurde abgelehnt. Bitte erneut eingeben.')}</div>}
+        <label className="field">{t('Token')}
+          <input type="password" data-token-input autoFocus autoComplete="off" spellCheck={false} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') go(); }} />
+        </label>
+        <div className="modal-actions"><span className="grow" /><button className="btn primary" data-token-ok onClick={go}>{t('Anmelden')}</button></div>
+      </div>
+    </Modal>
   );
 }

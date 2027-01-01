@@ -10,6 +10,7 @@ import { Meter } from './Meter';
 import { GROUP_H, METER_W, ROW_SIZES, STRIP_H } from './layout';
 import { LOCK_MSG, SWATCHES, sumConn } from './store';
 import { isLive } from './backend/live';
+import { useMonitor } from './backend/monitor';
 import { liveConn, type LiveConn } from './backend/map';
 import { SOON_MSG } from './backend/messages';
 import { t } from './i18n';
@@ -173,16 +174,19 @@ export const TrackHeader = memo(function TrackHeader({ tr, group, ranges, select
   const n = FORMAT_CH[tr.format].length;
   const multi = n > 1;
   const listening = keysOf(tr).every((k) => k in s.listen);
-  const bad = s.settings.whep === '404' || s.settings.whep === '503';
+  const mon = useMonitor();
   const live = !!tr.be;
+  const bad = live ? mon.state === 'error' || mon.state === 'waiting' : s.settings.whep === '404' || s.settings.whep === '503';
+  const tl = tr.be?.thruLive;
+  const thruState = !live ? undefined : tl?.lastError ? 'err' : tl?.active ? 'active' : tr.thru ? 'on' : 'off';
   const armNone = live ? liveConn(tr.be!) === 'armnone' : tr.armed && tr.conn === null;
   const buttons = (
     <div className="hbtns">
       <Btn className={`tb arm ${tr.armed ? 'on' : ''}`} data-learn={`arm_track:${tr.id}`} title="Aufnahme scharf schalten" onClick={() => dispatch({ type: 'track_flag', id: tr.id, flag: 'armed' })}>R</Btn>
       <Btn soon={live} className={`tb mute ${tr.mute ? 'on' : ''}`} data-learn={`mute_track:${tr.id}`} title="Stumm (Mute)" onClick={() => dispatch({ type: 'track_flag', id: tr.id, flag: 'mute' })}>M</Btn>
       <Btn soon={live} className={`tb solo ${tr.solo ? 'on' : ''}`} data-learn={`solo_track:${tr.id}`} title="Solo" onClick={() => dispatch({ type: 'track_flag', id: tr.id, flag: 'solo' })}>S</Btn>
-      <button className={`tb thru ${tr.thru ? 'on' : ''} ${live ? 'soon' : ''}`} data-thru={tr.id} data-learn={`thru_track:${tr.id}`} aria-pressed={tr.thru} title={live ? `Durchschleifen – ${SOON_MSG}` : tr.thru ? 'Durchschleifen an: bei scharfer Spur geht der Eingang auf den Sender dieser Spur (beim Abspielen kommt das Aufgenommene). Immer bedienbar.' : 'Durchschleifen aus: der Sender dieser Spur bleibt still, bis abgespielt wird'} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'track_flag', id: tr.id, flag: 'thru' }); }}><IThru size={13} /></button>
-      <button className={`tb mon ${listening ? 'on' : ''} ${bad ? 'notready' : ''} ${live ? 'soon' : ''}`} data-listen={tr.id} data-learn={`listen_track:${tr.id}`} title={live ? `Mithören – ${SOON_MSG}` : bad ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : 'Mithören: Spur zur Kanalwahl hinzufügen'} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'listen_toggle', keys: keysOf(tr) }); }}><IHead size={13} /></button>
+      <button className={`tb thru ${tr.thru ? 'on' : ''} ${thruState === 'err' ? 'thruerr' : ''}`} data-thru={tr.id} data-thru-state={thruState} data-learn={`thru_track:${tr.id}`} aria-pressed={tr.thru} title={live ? (tl?.lastError ? `Durchschleifen: Fehler am Ausgang: ${tl.lastError}` : tr.thru ? (tl?.active ? 'Durchschleifen an: der Ausgang wird geschrieben (scharf und verbunden). Immer bedienbar.' : 'Durchschleifen an: wirkt, sobald die Spur scharf und verbunden ist. Immer bedienbar.') : 'Durchschleifen aus: der Ausgang dieser Spur bleibt still. Immer bedienbar.') : tr.thru ? 'Durchschleifen an: bei scharfer Spur geht der Eingang auf den Sender dieser Spur (beim Abspielen kommt das Aufgenommene). Immer bedienbar.' : 'Durchschleifen aus: der Sender dieser Spur bleibt still, bis abgespielt wird'} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'track_flag', id: tr.id, flag: 'thru' }); }}><IThru size={13} /></button>
+      <button className={`tb mon ${listening ? 'on' : ''} ${bad ? 'notready' : ''}`} data-listen={tr.id} data-learn={`listen_track:${tr.id}`} title={live ? (bad ? `${t('Mithören nicht bereit')}` : 'Mithören: Spur zur Kanalwahl hinzufügen') : bad ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : 'Mithören: Spur zur Kanalwahl hinzufügen'} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'listen_toggle', keys: keysOf(tr) }); }}><IHead size={13} /></button>
       {live && <button className="tb del" data-live-delete={tr.id} title="Spur löschen (entfernt den Eingang und seinen NMOS-Receiver)" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); dispatch({ type: 'confirm_open', confirm: { kind: 'delete_input', id: tr.id } }); }}>&times;</button>}
       {!compact && <ConnChip tr={tr} />}
     </div>
@@ -222,6 +226,8 @@ export const ChanHeader = memo(function ChanHeader({ tr, group, ch, ranges, chH 
   const { state: s, dispatch } = useApp();
   const color = tr.color ?? group.color;
   const key = `${tr.id}~${ch}`;
+  const mon = useMonitor();
+  const bad = tr.be ? mon.state === 'error' || mon.state === 'waiting' : s.settings.whep === '404' || s.settings.whep === '503';
   return (
     <TimelineTrackHeader className="rh chan" style={{ height: chH }}>
       <div className="stripe gs" style={{ background: group.color, opacity: 0.55 }} />
@@ -229,7 +235,7 @@ export const ChanHeader = memo(function ChanHeader({ tr, group, ch, ranges, chH 
       <div className="hmain chanmain">
         <span className="chname">{FORMAT_CH[tr.format][ch]}</span>
         <span className="chinfo">{tr.name}</span>
-        <button className={`tb mon sm ${key in s.listen ? 'on' : ''} ${tr.be ? 'soon' : ''} ${s.settings.whep === '404' || s.settings.whep === '503' ? 'notready' : ''}`} data-listen={key} title={tr.be ? `Mithören – ${SOON_MSG}` : s.settings.whep === '404' || s.settings.whep === '503' ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : `Kanal ${FORMAT_CH[tr.format][ch]} mithören`} onPointerDown={(e) => e.stopPropagation()} onClick={() => dispatch({ type: 'listen_toggle', keys: [key] })}><IHead size={11} /></button>
+        <button className={`tb mon sm ${key in s.listen ? 'on' : ''} ${bad ? 'notready' : ''}`} data-listen={key} title={tr.be ? (bad ? t('Mithören nicht bereit') : `Kanal ${FORMAT_CH[tr.format][ch]} mithören`) : s.settings.whep === '404' || s.settings.whep === '503' ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : `Kanal ${FORMAT_CH[tr.format][ch]} mithören`} onPointerDown={(e) => e.stopPropagation()} onClick={() => dispatch({ type: 'listen_toggle', keys: [key] })}><IHead size={11} /></button>
       </div>
       <div className="hmeter"><Meter n={1} chIdx={[ch]} kind={tr.kind} seedKey={tr.id} armed={tr.armed} live={!!tr.be} dead={tr.conn === null || !!tr.conn?.silent} ranges={ranges} height={chH - 4} barW={12} /></div>
     </TimelineTrackHeader>
@@ -243,6 +249,7 @@ export const GroupHeader = memo(function GroupHeader({ g, members, onGrip }: { g
   const nConn = members.filter((t) => t.conn !== null).length; const nSil = members.filter((t) => t.conn?.silent).length; const nArmNone = members.filter((t) => (t.be ? liveConn(t.be) === 'armnone' : t.armed && t.conn === null)).length;
   const live = members.some((t) => !!t.be);
   const keys = members.flatMap(keysOf);
+  const mon = useMonitor();
   const listening = keys.length > 0 && keys.every((k) => k in s.listen);
   return (
     <TimelineTrackHeader className="rh group" style={{ height: GROUP_H }}>
@@ -256,7 +263,7 @@ export const GroupHeader = memo(function GroupHeader({ g, members, onGrip }: { g
         <Btn className={`tb arm ${allArmed ? 'on' : some ? 'part' : ''}`} data-learn={`arm_group:${g.id}`} title="Alle Spuren der Gruppe scharf schalten" onClick={() => dispatch({ type: 'group_flag', id: g.id, flag: 'armed' })}>R</Btn>
         <Btn soon={live} className={`tb mute ${members.length && members.every((t) => t.mute) ? 'on' : ''}`} data-learn={`mute_group:${g.id}`} title="Gruppe stumm" onClick={() => dispatch({ type: 'group_flag', id: g.id, flag: 'mute' })}>M</Btn>
         <Btn soon={live} className={`tb solo ${members.length && members.every((t) => t.solo) ? 'on' : ''}`} data-learn={`solo_group:${g.id}`} title="Gruppe solo" onClick={() => dispatch({ type: 'group_flag', id: g.id, flag: 'solo' })}>S</Btn>
-        <button className={`tb mon ${listening ? 'on' : ''} ${live ? 'soon' : ''} ${s.settings.whep === '404' || s.settings.whep === '503' ? 'notready' : ''}`} data-listen={g.id} data-learn={`listen_group:${g.id}`} title={live ? `Mithören – ${SOON_MSG}` : s.settings.whep === '404' || s.settings.whep === '503' ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : 'Mithören: Gruppe zur Kanalwahl hinzufügen'} onClick={() => dispatch({ type: 'listen_toggle', keys })}><IHead size={13} /></button>
+        <button className={`tb mon ${listening ? 'on' : ''} ${(live ? mon.state === 'error' || mon.state === 'waiting' : s.settings.whep === '404' || s.settings.whep === '503') ? 'notready' : ''}`} data-listen={g.id} data-learn={`listen_group:${g.id}`} title={live ? 'Mithören: Gruppe zur Kanalwahl hinzufügen' : s.settings.whep === '404' || s.settings.whep === '503' ? 'Mithören nicht bereit (Test: WHEP ' + s.settings.whep + ')' : 'Mithören: Gruppe zur Kanalwahl hinzufügen'} onClick={() => dispatch({ type: 'listen_toggle', keys })}><IHead size={13} /></button>
       </div>
     </TimelineTrackHeader>
   );

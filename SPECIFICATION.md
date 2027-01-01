@@ -1520,9 +1520,62 @@ direkt aus der Datei.
   Oberfläche gesperrt (Prototyp-Regel, das Backend sperrt es noch nicht). Die Timeline zeigt
   **keine Clips**: es gibt noch keine Audiodaten in der Oberfläche; aufgenommene Takes stehen
   nur in der Bibliothek.
-- **Noch nicht am Backend** (Schnitt, Clips, Marker, Gruppen, Export, Ringaufnahme, Mithören,
-  Wiedergabe, Durchschleifen, Mute, Solo, CSV, Projekt-Datei, Take-Dialog): in Live **ausgegraut
-  mit dem Hinweis "folgt in einer späteren Version"**; die Oberfläche tut nie so, als ob. Die
+- **Token** (14.1): Antwortet `GET /api/v1/version` mit 401 `unauthorized`, gilt das als Backend (Live-Modus,
+  nicht als Demo). Die Oberfläche fragt **einmal** nach dem Token (Dialog mit Passwortfeld), hält es **nur in
+  `sessionStorage`** (nie in der Adresse, nie im Log, nie angezeigt) und sendet es bei REST als
+  `Authorization: Bearer`, beim WebSocket als Unterprotokoll `["arec.v1", "arec.token.<Token>"]`. Bei jedem
+  weiteren 401 (auch beim Aufbau des WebSocket, der nur eine geschlossene Verbindung meldet) wird das gespeicherte
+  Token verworfen und erneut gefragt ("Token abgelehnt"); die abgewiesene Anfrage wird danach einmal wiederholt.
+  Ohne `API_TOKEN` erscheint nie ein Dialog.
+- **Ringaufnahme** (3.1): Das Menü "Ringaufnahme…" öffnet den Dialog im Live-Modus. Einstellung
+  `{on, by, minutes, gb, protect}` kommt von `GET /ring` bzw. dem `ring` des Zustands und wird mit `PUT /ring` gesetzt
+  (je Änderung, nur die geänderten Felder). Gesperrt (nur Anzeige) im Show-Mode und während der Aufnahme; das
+  Backend antwortet sonst 409 `show_mode` oder `recording`. Der Dialog zeigt den Status des Backends
+  (`ring.status`: Fenster in Dauer und Bytes, Segmente, Limit in beiden Einheiten aus `limitFrames` und `limitBytes`,
+  Platz auf dem freien Speicher aus `recordableFrames`, `limitExceeded` als Warnung); die Felder "Bittiefe" und
+  "Freier Speicher (Mock)" des Prototyps entfallen (das Backend schreibt float32). Die Statusleiste zeigt
+  "RING" mit dem Fenster, solange `config.on` gilt; ein laufender Ring-Take ist in der Bibliothek als Ring gekennzeichnet.
+  Der Status kommt aus `status` (1 Hz) und `ring` (WebSocket) und wird nie aus Annahmen der Oberfläche berechnet.
+- **Take-Status "gut"**: In der Bibliothek schaltet ein Knopf je Take `good` per `PATCH /takes/{id}` (schützt Ring-Segmente
+  bei `protect`); im Show-Mode nicht gesperrt, da das Backend es nicht sperrt. 409 `take_running` als Meldung.
+- **Durchschleifen** (3.4): Der Schalter je Spur setzt `thru` per `PATCH /inputs/{id}` (auch im Show-Mode und während
+  der Aufnahme bedienbar). Die Anzeige folgt `thruLive`: `active` = Ausgang wird geschrieben; `lastError` (zum Beispiel
+  "no output domain is configured") erscheint im Tooltip und färbt den Schalter rot. Es gibt noch keinen NMOS-Sender (3.4).
+- **Mithören** (8.1): Die Kopfhörer-Knöpfe von Spur, Gruppe und Kanal wählen Kanäle (wie im Prototyp). Die Oberfläche
+  hält **eine Sitzung** (`ui-<8 Hex>`, je Browser-Tab) und schickt die Auswahl per `PUT /monitor/{session}`
+  (`{select:[{input, channel?}]}`; sind alle Kanäle einer Spur gewählt, ein Eintrag für den Block, sonst je Kanal
+  `channel` 1-basiert; Gruppen löst die Oberfläche in Spuren auf). Die Änderungen werden über etwa 150 ms
+  zusammengefasst. Die Antwort nennt `whepUrl`; der Browser tauscht das SDP selbst (`RTCPeerConnection`, nur Empfang,
+  gesammelte ICE-Kandidaten, kein Trickle) per `POST` an `whepUrl` (`application/sdp`), bei 404 wiederholt er bis zu
+  15 Mal alle 700 ms ("Hören nicht bereit: Strom noch nicht da"), 503 heisst "Mithören nicht bereit (kein MediaMTX)".
+  `POST .../keepalive` alle 0,6 x `keepaliveSeconds`, höchstens alle 10 s (Grenze des Backends 15 s); 404 darauf startet die Sitzung neu. Eine leere Auswahl
+  beendet die Sitzung (`DELETE`, Verbindung schliessen). Beim Schliessen des Tabs wird `DELETE` gesendet (`keepalive`-fetch).
+  Die Statuszeile zeigt "Mithören: n Kanäle" mit Zustand (`connecting` = "verbindet", `playing`, Fehler) und den
+  Downmix-Hinweis, wenn `downmix` gilt; der Dialog zeigt je gewähltem Kanal `mode` (`mono`, `stereo`, `downmix`,
+  `channel`) und ob verbunden. Fehler erscheinen verständlich anhand des `code`: 400 `unsupported_format` ("Dieses Format
+  lässt sich nur kanalweise mithören"), 409 `monitor_limit` ("Zu viele Hörsitzungen"), 404 `not_found`. Die Schalter
+  "Quelle: Aufnahme", Testauswahl (WHEP), Anzeige-Verzögerung (8.1.1) und Pegel je Kanal bleiben im Live-Modus
+  ausgegraut ("folgt in einer späteren Version"); das Hören aufgenommener Dateien gibt es im Backend nicht.
+- **Export** (9, 9.3, 9.4): Der Knopf "Export…" öffnet im Live-Modus einen Dialog, der **Jobs** des Backends
+  anlegt und verfolgt. Die Auswahl (Umfang: ganze Session, gewählte Spuren, Gruppe; Zeitbereich: gesamt, Marker bis
+  Marker, freier Bereich, Abschnitte zwischen Markern; Bit-Tiefe 16/24/32 Float, Dither TPDF oder aus, eine Datei je Spur
+  oder je Kanal, Marker als cue, schlechte Clips, Mute/Solo anwenden, bei laufender Aufnahme der laufende Take) wird
+  als `POST /exports` gesendet. Spuren kommen aus den Eingängen, Gruppen und Marker aus `GET /project` (nur Lesen,
+  beim Öffnen des Dialogs). Der **freie Bereich** wird in Sekunden ab dem Anfang des Projekts (frühester Clip, sonst 0)
+  eingegeben und als absolute Frames gesendet (Annahme, 12.7 nennt absolute Positionen). "Markierter Bereich"
+  bleibt ausgegraut, bis die Bearbeitung angebunden ist. Die Jobliste zeigt Zustand (`queued`, `running`,
+  `done`, `failed`, `cancelled`), Fortschritt (`progress.fraction`), "gedrosselt" (`throttled`), die Dateien und
+  übersprungene Spuren (`skipped`); der Stand kommt aus `GET /exports` beim Start und danach aus den WebSocket-Meldungen
+  `export` (`state`, `progress`, `state: "deleted"` entfernt den Job). Knöpfe: Abbrechen (wartend oder laufend),
+  Herunterladen (ZIP über `/exports/{id}/download`, nur bei `done`), Löschen. Ohne Token ist das Herunterladen ein
+  gewöhnlicher Link (gestreamt); mit Token holt die Oberfläche die Datei mit `Authorization` und speichert sie aus dem
+  Arbeitsspeicher (ein Link kann keinen Header senden; bei sehr grossen Exporten `TODO_`). Anlegen ist nur im Edit-Mode
+  möglich (das Backend antwortet sonst 409 `show_mode`); Fortschritt, Abbrechen, Herunterladen und Löschen gehen
+  auch im Show-Mode. Fehler erscheinen anhand des `code` (`nothing_to_export`, `export_queue_full`, `export_finished`,
+  `export_not_done`, `show_mode`, `invalid_request`); ein fehlgeschlagener Job zeigt `error.code`
+  (`source_missing`, `io_error`, `interrupted`) verständlich.
+- **Noch nicht am Backend** (in Live **ausgegraut mit dem Hinweis "folgt in einer späteren Version"**; die Oberfläche
+  tut nie so, als ob): Schnitt, Clips, Marker, Gruppen, Wiedergabe, Mute, Solo, CSV, Projekt-Datei, Take-Dialog. Die
   simulierten Anzeigen (CPU, RAM, MXL-Flow verbunden) entfallen.
 
 ## 14. Sicherheit und Betrieb

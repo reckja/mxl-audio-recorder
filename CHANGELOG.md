@@ -5,6 +5,21 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (web UI, live mode)
+- Token: a backend protected by `API_TOKEN` (401 `unauthorized`) is asked for once in a dialog (password
+  field); the token lives in `sessionStorage` only, goes out as `Bearer` (REST) and as the
+  `arec.token.<token>` sub-protocol (WebSocket), and is asked for again after the next 401 (also when only the
+  WebSocket is refused). Never logged, shown or put in the URL.
+- Ring recording dialog, status (window, segments, limit, free-space time, `limitExceeded`) and "RING" tag
+  from `GET/PUT /ring` and the WebSocket; locked in show mode and while recording. Take status "good"
+  (`PATCH /takes/{id}`) and a ring mark in the library.
+- Pass-through switch per track (`PATCH /inputs/{id}` with `thru`) and the state of `thruLive`.
+- Monitoring over WebRTC: monitor session, WHEP exchange in the browser, keepalive, retry on 404 and 503,
+  readable errors (`unsupported_format`, `monitor_limit`), downmix note and the mix the backend reports.
+- Export dialog: creates export jobs (`POST /exports`: scope, range, bit depth, dither, split, cue markers, bad clips,
+  mute/solo), follows progress from the WebSocket `export` message, cancel, delete and ZIP download (with a token the
+  file is fetched with `Authorization`). Groups and markers are read from `GET /project`.
+
 ### Added (milestone 11, export, backend only)
 - **Export jobs** (SPECIFICATION.md 9.3 and 9.4, proposal): `POST/GET /api/v1/exports`, `GET/DELETE
   /api/v1/exports/{id}`, `POST .../cancel`, `GET .../files/{name}`, `GET .../download` (ZIP), WebSocket
