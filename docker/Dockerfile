@@ -47,7 +47,12 @@ LABEL org.opencontainers.image.title="arec" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
       io.dmf.mxl.revision="218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7"
-RUN groupadd --gid 1000 arec \
+# ca-certificates: the HTTP client (reqwest/rustls) loads a root store when it is built, even
+# for plain-HTTP targets; without it the process panics at start.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 1000 arec \
  && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin arec \
  && mkdir -p /config /data/library \
  && chown -R 1000:1000 /config /data

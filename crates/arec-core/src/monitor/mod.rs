@@ -161,6 +161,8 @@ impl Monitor {
         // Internal service: not through HTTP_PROXY.
         let http = reqwest::Client::builder()
             .no_proxy()
+            // Plain HTTP to the local MediaMTX: no root store needed (the image has no CA bundle).
+            .tls_certs_only(Vec::new())
             .timeout(WHEP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
