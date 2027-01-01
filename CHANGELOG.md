@@ -5,6 +5,17 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added
+
+- Authentication of the HTTP interface (proposal, SPECIFICATION.md 14.1): with `API_TOKEN` set,
+  everything under `/api/v1/` (REST, unknown paths, WebSocket) needs the token, as
+  `Authorization: Bearer <token>` or, for the browser WebSocket, as the sub-protocol
+  `arec.token.<token>` (never in the URL). Constant-time comparison, otherwise 401
+  `{"error":{"code":"unauthorized"}}`. `/livez`, `/readyz`, `/metrics`, `GET /` and the UI
+  files stay open. Without `API_TOKEN` the API is open and the start logs a warning.
+- `API_TOKEN` is validated: 16 to 128 characters of `A-Z a-z 0-9 - . _ ~`, otherwise exit 78
+  (the message never contains the value).
+
 ### Added (milestone 10: monitoring over WebRTC, backend only, no `web/`)
 - Listening path (SPECIFICATION.md 8.1, new section 8.1.2): a thread per browser session reads
   the engine's rings (`Engine::tap`; the real-time reader threads are untouched), mixes 10 ms
@@ -32,7 +43,8 @@ versioning follows SemVer.
   `opusic-sys`, needs `cmake` in the build image), tokio feature `process`. Code adapted from aPlay
   (MIT) is listed in THIRD_PARTY_NOTICES.md.
 - Not included: UI connection, groups, listening to recorded files, Ambisonics downmix,
-  WHEP session resource (`PATCH`/`DELETE`), `MEDIAMTX_API_URL` use, authentication.
+  WHEP session resource (`PATCH`/`DELETE`), `MEDIAMTX_API_URL` use. The new endpoints fall under
+  the `API_TOKEN` check of `/api/v1`.
 
 ## [0.1.0] - 2027-01-01
 

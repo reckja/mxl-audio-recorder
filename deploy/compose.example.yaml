@@ -32,7 +32,8 @@ services:
       # WHEP addresses (TODO_ values of the stack; platform ports 8554 and 8889):
       # PREVIEW_PUBLISH_URL: "rtsp://192.0.2.30:8554"
       # PREVIEW_WHEP_URL: "http://192.0.2.30:8889"
-      # API_TOKEN is not checked yet (the API is open); never put a real token here.
+      # API_TOKEN (16 to 128 characters of A-Z a-z 0-9 - . _ ~) protects /api/v1; unset means
+      # open. Never put a real token here; use a secret or an env file outside the repository.
     volumes:
       - arec-config:/config
       - arec-library:/data/library

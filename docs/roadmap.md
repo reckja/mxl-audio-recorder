@@ -113,7 +113,7 @@ Further `TODO_` items found in the specification and code:
 - Show mode: full list of locks (section 10).
 - Container format and metadata (`bext`, `iXML`) of exports (section 9).
 - Transport details: play, stop, locate, loop (section 4).
-- REST API and WebSocket, authentication method for `API_TOKEN` (section 12).
+- REST API and WebSocket (section 12); `API_TOKEN` authentication is implemented as a proposal (section 14.1), to be confirmed.
 - Wording of the "monitoring not ready" message (8.1).
 - Writer thread priority (not specified).
 - Declare Playwright in `web/package.json` and make the test scripts portable.

@@ -70,7 +70,7 @@ spec:
             #   value: "rtsp://192.0.2.30:8554"
             # - name: PREVIEW_WHEP_URL
             #   value: "http://192.0.2.30:8889"
-            # API_TOKEN: reference a Secret, never inline.
+            # API_TOKEN: reference a Secret (secretKeyRef), never inline; unset means the API is open.
           livenessProbe:
             httpGet: { path: /livez, port: web }
           readinessProbe:

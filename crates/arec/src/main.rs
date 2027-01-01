@@ -101,8 +101,12 @@ fn run() -> Result<i32, AppError> {
         if let Some(r) = &web_root {
             eprintln!("arec: serving the web UI from {}", r.dir().display());
         }
+        eprintln!(
+            "arec: {}",
+            arec_core::auth::startup_notice(settings.api_token.as_ref())
+        );
         let app = http::router(state.clone())
-            .merge(api::router(recorder.clone()))
+            .merge(api::router(recorder.clone(), settings.api_token.clone()))
             .merge(webui::router(web_root));
         eprintln!(
             "arec {VERSION}: listening on {addr}, NMOS node {} on {nmos_addr}",

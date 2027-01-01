@@ -2,8 +2,9 @@
 
 Source: sections 12.2 and 12.3 of the [specification](../SPECIFICATION.md) (German,
 normative). This page is a short summary. **Everything here is a draft**: names and shapes are
-a proposal until Jan confirms them. **There is no authentication yet** (`API_TOKEN` is read
-but not checked, `TODO_`); do not expose the web port to untrusted networks.
+a proposal until Jan confirms them. Authentication is optional, see
+[Authentication](#authentication): **without `API_TOKEN` the API is open**; do not expose the
+web port to untrusted networks, and use TLS (reverse proxy) when a token is set.
 
 - Base path `/api/v1`, JSON (UTF-8), field names in camelCase as in the UI prototype in `web/`.
 - The UI's *track* is an **input slot**: `id` is the slot key `in-<n>` (never reused).
@@ -11,6 +12,34 @@ but not checked, `TODO_`); do not expose the web port to untrusted networks.
   `not_found`, 409 `show_mode`, `armed`, `recording`, `already_recording`, `not_recording`,
   `nothing_armed`, `take_exists`, `take_running`, `monitor_limit`, 400 also `unsupported_format`,
   503 `engine_unavailable`, `shutting_down`, 500 `internal`. Read `code`, not `message`.
+
+## Authentication
+
+Proposal, specification 14.1. Set `API_TOKEN` (16 to 128 characters of `A-Z a-z 0-9 - . _ ~`,
+for example `openssl rand -hex 16`) and every request under `/api/v1/` needs it, including
+unknown paths and the WebSocket:
+
+```sh
+curl -H "Authorization: Bearer $API_TOKEN" http://192.0.2.10:8210/api/v1/state
+```
+
+- Missing or wrong token: **401**, header `WWW-Authenticate: Bearer`, body
+  `{"error":{"code":"unauthorized","message":"..."}}` (same answer for both cases).
+- Browser WebSocket: the constructor cannot set headers, so the token goes in the
+  sub-protocol list. The server selects `arec.v1` and never sends the token back:
+  `new WebSocket(url, ["arec.v1", "arec.token." + token])`. A token in the URL (`?token=`)
+  is **not** supported on purpose (URLs end up in proxy logs, history and referrers).
+  Clients that can set headers use `Authorization: Bearer` for the WebSocket too. If the
+  header is present it wins; an invalid one is not rescued by the protocol.
+- How the web UI should use it (UI work comes separately): ask the user for the token on the
+  first 401, send it as `Authorization: Bearer` with `fetch` and as the sub-protocol for
+  the WebSocket, keep it in memory or `sessionStorage` (never in the URL), ask again on
+  the next 401.
+- Not protected: `/livez`, `/readyz` (probes cannot send headers), `/metrics` (scrapers; no
+  secrets in it, restrict it in the network if needed), `GET /` and the UI files (the UI
+  must load to ask for the token).
+- The token is compared in constant time and never logged. Without `API_TOKEN` the API is open
+  and the start logs a warning.
 
 ## Endpoints
 
@@ -77,7 +106,8 @@ Ambisonics downmix, trickle ICE / the WHEP session resource, authentication.
 
 ## WebSocket
 
-The server sends JSON objects with a `type`; clients send nothing that is acted on.
+The server sends JSON objects with a `type`; clients send nothing that is acted on. With
+`API_TOKEN` set the handshake needs the token (see Authentication), otherwise it is refused with 401.
 
 | `type` | Content |
 |---|---|

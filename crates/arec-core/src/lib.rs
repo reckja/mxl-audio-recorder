@@ -1,6 +1,7 @@
 //! aRec core library (configuration, HTTP surface, recording engine).
 
 pub mod api;
+pub mod auth;
 pub mod config;
 pub mod control;
 pub mod engine;
