@@ -5,6 +5,41 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (milestone 3: API and WebSocket, backend only)
+- The recording engine (milestone 1) is wired to the input registry and NMOS node (milestone 2)
+  in the binary: `FlowAttach` on the engine, a real `ConnectionPolicy` (show mode, armed,
+  recording), the engine config from the settings, saved armed state given to the engine at
+  start, SIGTERM/SIGINT close the running take (files complete) and then withdraw the NMOS
+  node, within `SHUTDOWN_TIMEOUT_S`. Exit codes stay 143, 130, 75, 78.
+- REST API under `/api/v1` (JSON, errors as `{"error":{"code","message"}}`): version, health,
+  state, inputs (create, read, rename, arm, delete, "arm all"), mode, transport (record, stop),
+  takes (list, read, delete). Draft in SPECIFICATION.md 12.2, described in `docs/api.md`. **No
+  authentication yet** (`API_TOKEN` is read but not checked, `TODO_`).
+- WebSocket `/api/v1/ws`: the first message is the whole state, then input, recording and mode
+  events, meters (peak and RMS per channel in dBFS, about 20 Hz) and status (about 1 Hz). The
+  engine never waits for clients: a bounded buffer, slow clients are cut off.
+- `STATE_DIR/inputs.json` keeps `armed` per input (older files stay readable).
+- New setting `MXL_LIB_PATH` (proposal): directory with `libmxl.so.1`, unset = linker path,
+  `off` = do not load. Without libmxl the service starts, `/readyz` is 503 with the reason and
+  starting a take answers 503 `engine_unavailable`.
+- `/readyz` is ready when the registry accepted the node (if configured), `STATE_DIR` and
+  `LIBRARY_DIR` are writable and libmxl is loaded; 503 names the reason.
+- `/metrics` (names are a proposal, SPECIFICATION.md 12.1): `mxl_recorder_realtime`,
+  `_engine_available`, `_nmos_registered`, `_recording`, `_takes_total`, `_inputs`,
+  `_inputs_armed`, `_connected_channels`, `_write_buffer_fill`, `_free_bytes`,
+  `_websocket_clients`, and per input `_gap_events_total`, `_gap_frames_total`,
+  `_overrun_frames_total`, `_errors_total{cause}`.
+- Engine: `slot_armed`, `is_recording`, `forget_slot`, `UnavailableFactory`.
+- Tests: HTTP and WebSocket against port 0 with the fake engine, CLI restart test, CLI test
+  without libmxl, and an end-to-end test with real libmxl (`crates/arec/tests/e2e_mxl.rs`,
+  only with `MXL_LIB_PATH`, skipped in CI).
+
+### Changed
+- **Breaking (pre-release):** the binary no longer refuses every connection: with libmxl an IS-05
+  activation now opens the flow. `/readyz` needs libmxl (use `MXL_LIB_PATH=off` only for
+  development and tests).
+- axum gets the features `json` and `ws`.
+
 ### Added (milestone 2, receiver half)
 - NMOS node on `mxl-nmos` v0.1.2 (IS-04 v1.3, IS-05 v1.2, BCP-007-03 MXL transport) on
   `NMOS_PORT`, with registration at a static registry, persistence of the active connections

@@ -1,9 +1,9 @@
-//! Minimal HTTP surface: /livez, /readyz, /metrics.
+//! Minimal HTTP surface: /livez, /readyz, /metrics. The API is in [`crate::api`].
 
 use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -29,15 +29,43 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Default)]
+/// Extra metric lines (already in Prometheus text form, prefix `mxl_recorder_`), added by
+/// the control layer.
+pub type MetricsProvider = Arc<dyn Fn() -> String + Send + Sync>;
+
+#[derive(Default)]
 pub struct AppState {
     ready: AtomicBool,
     mode: AtomicU8,
+    not_ready_reason: Mutex<Option<String>>,
+    metrics: Mutex<Option<MetricsProvider>>,
+}
+
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState")
+            .field("ready", &self.is_ready())
+            .field("mode", &self.mode())
+            .finish_non_exhaustive()
+    }
 }
 
 impl AppState {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Why `/readyz` says 503 (shown in the response text); `None` clears it.
+    pub fn set_not_ready_reason(&self, reason: Option<String>) {
+        *self
+            .not_ready_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = reason;
+    }
+
+    /// Add the metrics of the control layer to `/metrics`.
+    pub fn set_metrics_provider(&self, provider: MetricsProvider) {
+        *self.metrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(provider);
     }
 
     pub fn set_ready(&self, ready: bool) {
@@ -75,9 +103,18 @@ async fn livez() -> &'static str {
 
 async fn readyz(State(s): State<Arc<AppState>>) -> impl IntoResponse {
     if s.is_ready() {
-        (StatusCode::OK, "ready\n")
+        (StatusCode::OK, "ready\n".to_string())
     } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not ready\n")
+        let reason = s
+            .not_ready_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let text = match reason {
+            Some(r) => format!("not ready: {r}\n"),
+            None => "not ready\n".to_string(),
+        };
+        (StatusCode::SERVICE_UNAVAILABLE, text)
     }
 }
 
@@ -99,6 +136,14 @@ pub fn render_metrics(state: &AppState) -> String {
             m.as_str(),
             u8::from(m == active)
         ));
+    }
+    let provider = state
+        .metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(p) = provider {
+        out.push_str(&p());
     }
     out
 }
@@ -128,8 +173,18 @@ pub async fn serve(
     shutdown: impl Future<Output = ()>,
     timeout: Duration,
 ) -> io::Result<Outcome> {
+    serve_router(listener, router(state), shutdown, timeout).await
+}
+
+/// Like [`serve`] with a finished router (probes plus API).
+pub async fn serve_router(
+    listener: TcpListener,
+    app: Router,
+    shutdown: impl Future<Output = ()>,
+    timeout: Duration,
+) -> io::Result<Outcome> {
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, router(state)).with_graceful_shutdown(async {
+    let server = axum::serve(listener, app).with_graceful_shutdown(async {
         let _ = rx.await;
     });
     let mut server = Box::pin(std::future::IntoFuture::into_future(server));
@@ -179,6 +234,24 @@ mod tests {
         );
         s.set_ready(true);
         assert_eq!(get_path(&s, "/readyz").await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn readyz_says_why_it_is_not_ready() {
+        let s = AppState::new();
+        s.set_not_ready_reason(Some("libmxl is not loaded".into()));
+        let (st, body) = get_path(&s, "/readyz").await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body, "not ready: libmxl is not loaded\n");
+    }
+
+    #[tokio::test]
+    async fn metrics_of_the_control_layer_are_appended() {
+        let s = AppState::new();
+        s.set_metrics_provider(Arc::new(|| "mxl_recorder_inputs 2\n".to_string()));
+        let (_, body) = get_path(&s, "/metrics").await;
+        assert!(body.contains("mxl_recorder_build_info"));
+        assert!(body.ends_with("mxl_recorder_inputs 2\n"));
     }
 
     #[tokio::test]

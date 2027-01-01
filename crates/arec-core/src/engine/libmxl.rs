@@ -48,6 +48,26 @@ pub fn find_domain(root: &Path, id: Uuid) -> Option<PathBuf> {
     dirs.into_iter().next()
 }
 
+/// The factory of an engine without libmxl (it could not be loaded, or `MXL_LIB_PATH=off`):
+/// every open fails with the reason, so the service runs and says why nothing connects.
+pub struct UnavailableFactory {
+    reason: String,
+}
+
+impl UnavailableFactory {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl SourceFactory for UnavailableFactory {
+    fn open(&self, _domain_id: Uuid, _flow_id: Uuid) -> Result<Box<dyn FlowSource>, OpenError> {
+        Err(OpenError::Other(self.reason.clone()))
+    }
+}
+
 /// Opens flow readers in the domains below `scan_path` (`MXL_DOMAIN_SCAN_PATH`).
 pub struct MxlFactory {
     api: Api,

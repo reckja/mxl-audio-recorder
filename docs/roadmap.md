@@ -2,29 +2,22 @@
 
 ## Honest status
 
-- **Backend: scaffold plus engine core.** Milestone 0: workspace, configuration,
-  `/livez`, `/readyz`, `/metrics`, graceful shutdown (exit 143), bind failure (exit 75),
-  invalid configuration (exit 78), Dockerfile, CI, example manifests. Milestone 1 adds the
-  recording engine as a library module (`arec-core::engine`): reading MXL flows, one mono
-  WAV per channel, takes, meters, status. It is tested with a fake flow and, locally, with
-  real libmxl. It is **not wired** into the binary yet: no engine is created in `main`,
-  there is no HTTP or WebSocket interface and no metrics for it (milestone 3). There is
-  no NMOS or WebRTC code.
+- **Backend: recorder with REST API and WebSocket (milestone 3, branch `m3-api-wiring`).**
+  Milestone 0: workspace, configuration, `/livez`, `/readyz`, `/metrics`, graceful shutdown
+  (exit 143), bind failure (exit 75), invalid configuration (exit 78), Dockerfile, CI, example
+  manifests. Milestone 1: the recording engine (reading MXL flows, one mono WAV per channel,
+  takes, meters, status). Milestone 2 (receiver half): input slots as NMOS receivers, IS-04 and
+  IS-05 with the MXL transport, registration, persistence. Milestone 3 wires them together in
+  the binary and adds the REST API, the WebSocket, persistence of the armed state, a real
+  `/readyz` and metrics (see [api.md](api.md)). Tested with a fake flow and, locally, with real
+  libmxl (`crates/arec/tests/e2e_mxl.rs`). **Not there yet:** authentication of the API, NMOS
+  senders, WebRTC, groups, clips, markers, editing, export. The API names are a draft.
 - **UI: prototype with simulated data.** It shows and lets you try the specified
   operation in the browser. Tracks, levels, takes, monitoring, CPU and RAM, export and
-  project files are simulated. It is not evidence that the backend behaves this way.
-- **Platform contract V1-V14:** 0 fulfilled, 14 gaps (V1, V2, V6, V7, V8 and V12 partly
-- **Backend: scaffold plus half of milestone 2.** Milestone 0 is done: workspace, configuration,
-  `/livez`, `/readyz`, `/metrics`, graceful shutdown (exit 143), bind failure (exit 75),
-  invalid configuration (exit 78), Dockerfile, CI, example manifests. Milestone 2 has its
-  receiver half (branch `m2-nmos-inputs`): input slots as NMOS receivers, IS-04 and IS-05 with
-  the MXL transport, registration, persistence, readiness and shutdown. There is no audio,
-  MXL media or WebRTC code, and no NMOS sender.
-- **UI: prototype with simulated data.** It shows and lets you try the specified
-  operation in the browser. Tracks, levels, takes, monitoring, CPU and RAM, export and
-  project files are simulated. It is not evidence that the backend behaves this way.
-- **Platform contract V1-V14:** 1 fulfilled (V4), 13 gaps (V1, V3, V5, V6, V7, V8, V9 and V12 partly
-  touched). "Fulfilled" requires code **and** a test covering the whole rule.
+  project files are simulated. It is not evidence that the backend behaves this way. Milestone
+  4 connects it to the API.
+- **Platform contract V1-V14:** 1 fulfilled (V4), 13 gaps (V1, V2, V3, V5, V6, V7, V8, V9 and V12
+  partly touched). "Fulfilled" requires code **and** a test covering the whole rule.
 
 The milestone numbers are those of
 [IMPLEMENTATION_PLAN.md](../IMPLEMENTATION_PLAN.md) (German) and are referenced by the
@@ -34,12 +27,10 @@ The milestone numbers are those of
 
 | # | Milestone | Content | Status |
 |---|---|---|---|
-| 0 | Scaffold | Workspace, config, `/livez`, `/readyz`, `/metrics`, SIGTERM, Docker, CI | In progress (current state) |
-| 1 | Engine core | Read MXL, recorder and writer thread, one mono file per channel, clock as sample index | Library module done and tested; not wired into `arec` (milestone 3) |
-| 2 | NMOS | Receiver (input slot without fixed channel count, format from the connection) and sender per track, health, metrics and shutdown complete | Open |
-| 1 | Engine core | Read MXL, recorder and writer thread, one mono file per channel, clock as sample index | Open |
-| 2 | NMOS | Receiver (input slot without fixed channel count, format from the connection) and sender per track, health, metrics and shutdown complete | In progress: receiver half done, sender, engine connection and metrics open |
-| 3 | API and WebSocket | Transport, meters, live peaks | Open |
+| 0 | Scaffold | Workspace, config, `/livez`, `/readyz`, `/metrics`, SIGTERM, Docker, CI | Done |
+| 1 | Engine core | Read MXL, recorder and writer thread, one mono file per channel, clock as sample index | Done; wired into `arec` in milestone 3 |
+| 2 | NMOS | Receiver (input slot without fixed channel count, format from the connection) and sender per track, health, metrics and shutdown complete | In progress: receiver half done, engine connected (milestone 3), sender open |
+| 3 | API and WebSocket | Transport, meters, live peaks | Backend done (draft API, no authentication yet); in review |
 | 4 | Web UI | Connect the prototype in `web/` to the backend | Open |
 | 5 | Takes | Take dialog with name suggestion, take automation, library, markers, clip status good/bad, take back from library to timeline, side panel | Open |
 | 6 | Tracks and formats | Create group and track, colours, formats (3.0, 4.0 quadro, 4.0 ambisonics, 7.1, 7.1.4), CSV names with format column, resizable track list, group bar | Open |

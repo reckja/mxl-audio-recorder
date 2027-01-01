@@ -46,7 +46,7 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 | Setting | Default | Validation | Effect today |
 |---|---|---|---|
 | `STATE_DIR` | `/config` | text, must be writable (else exit 78) | Holds `inputs.json` (input slots), `connections.json` (active IS-05 connections), `node-id` (NMOS node ID when no seed is set). Will hold more state later |
-| `LIBRARY_DIR` | `/data/library` | text | Parsed only. Will hold the recordings (takes) |
+| `LIBRARY_DIR` | `/data/library` | text | Holds the recordings: `<take-id>/take.json` and one WAV per channel. Created if missing; must be writable, else `/readyz` is 503 |
 | `WEB_PORT` | `8210` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available) | integer 1 to 65535 | Port of the HTTP server (binds `0.0.0.0`) |
 | `NMOS_PORT` | `3362` | integer 1 to 65535 | Port of the NMOS Node and Connection API (binds `0.0.0.0`; bind failure exit 75). An NMOS WebSocket on `NMOS_PORT` + 1 (3363) is not provided: `mxl-nmos` has none (`TODO_`) |
 | `MEDIAMTX_RTSP_PORT` | `8974` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
@@ -62,14 +62,15 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 | `NMOS_QUERY_ADDRESS` | not set (the registry address) | IPv4 literal or DNS name | Query API for the readiness check and for sender labels |
 | `NMOS_QUERY_PORT` | not set (registry port + 1) | integer 1 to 65535 | Query API port |
 | `NMOS_DNS_SD` | `false` | `true`, `false`, `1`, `0` (any case) | `true` is refused with exit 78: this build has no DNS-SD support (`mxl-nmos` feature `dns-sd` off) |
-| `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | text | Directories below it with a `domain_def.json` are the MXL domains the NMOS node offers (`constraints`, activation) |
+| `MXL_LIB_PATH` | not set (proposal) | text | Directory with `libmxl.so.1`. Unset: the dynamic linker finds it (`LD_LIBRARY_PATH`). `off`: libmxl is not loaded (development and tests; the engine is "unavailable", not a readiness condition). A library that cannot be loaded does not stop the service: `/readyz` is 503 with the reason |
+| `MXL_DOMAIN_SCAN_PATH` | `/Volumes/mxl` | text | Directories below it with a `domain_def.json` are the MXL domains the NMOS node offers (`constraints`, activation) and the engine opens flows in |
 | `MXL_OUTPUT_DOMAIN_DIR` | not set | text | Also listed as a visible domain if it has a `domain_def.json` |
 | `MXL_OUTPUT_DOMAIN_ID` | not set | text | Parsed only |
 | `MXL_HISTORY_DURATION_NS` | `200000000` | non-negative integer | Parsed only |
 | `MXL_CLEANUP_ON_EXIT` | `false` | boolean as above | Parsed only |
 | `SHUTDOWN_TIMEOUT_S` | `10` | integer, at least 1 | Time allowed for draining connections after SIGTERM |
-| `RECORDER_RT_PRIORITY` | `off` | `off` or integer 1 to 49 | Parsed only. Planned: SCHED_FIFO priority of the recorder thread |
-| `API_TOKEN` | not set | text | Parsed only. **Never logged** (printed as `<redacted>`). Authentication method `TODO_` |
+| `RECORDER_RT_PRIORITY` | `off` | `off` or integer 1 to 49 | SCHED_FIFO priority of the reader threads; without the right (`cap_sys_nice+p`) a warning and SCHED_OTHER. Shown as `mxl_recorder_realtime` |
+| `API_TOKEN` | not set | text | Read, **not yet checked**: the API is open (`TODO_` method). **Never logged** (printed as `<redacted>`) |
 | `WIDGET_FRAME_ANCESTORS` | `'self'` | text (not validated yet) | Parsed only. Planned: CSP `frame-ancestors` |
 
 ### WebRTC settings
@@ -143,14 +144,17 @@ All on the web port.
 | Path | Behaviour |
 |---|---|
 | `/livez` | 200 while the process runs |
-| `/readyz` | 503 until ready, then 200. Today ready is set right after the port is bound |
+| `/readyz` | 503 until ready, then 200. Ready means: the registry has accepted the node (if one is configured), `STATE_DIR` and `LIBRARY_DIR` are writable, libmxl is loaded. The 503 text names the reason |
 | `/metrics` | Prometheus text, prefix `mxl_recorder_` |
+| `/api/v1/...` | REST API and WebSocket (draft), see [api.md](api.md) |
 
-Metrics today: `mxl_recorder_build_info` (label `version`) and `mxl_recorder_mode`
-(label `mode` with the values `edit` and `show`; 1 marks the active mode). There is no API
-yet to change the mode. Metrics for the ring recording, writer thread, buffer and free
-space are `TODO_` (names not decided). The planned `mxl_recorder_realtime` appears in the
-contract (V12) but does not exist yet.
+Metrics (the names beyond the first two are a proposal, specification 12.1): `mxl_recorder_build_info`
+(label `version`), `mxl_recorder_mode` (label `mode`, 1 marks the active mode; switch it with
+`PUT /api/v1/mode`), `mxl_recorder_realtime`, `_engine_available`, `_nmos_registered`, `_recording`,
+`_takes_total`, `_inputs`, `_inputs_armed`, `_connected_channels`, `_write_buffer_fill`,
+`_free_bytes`, `_websocket_clients`, and per input (label `input`) `_gap_events_total`,
+`_gap_frames_total`, `_overrun_frames_total`, `_errors_total` (label `cause`: `read`, `write`).
+Metrics for the ring recording, CPU and RAM are `TODO_`.
 
 ## Container defaults
 

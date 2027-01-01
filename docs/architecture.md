@@ -4,18 +4,19 @@ This page separates what **exists today** from what the
 [specification](../SPECIFICATION.md) **plans**. Planned parts are marked as such. Where the
 specification leaves a value open, it is shown as `TODO_`.
 
-## What exists today (milestone 0)
+## What exists today (milestone 3)
 
 The repository is a Cargo workspace with two crates.
 
 | Crate | Content today |
 |---|---|
-| `arec` | The binary. Parses `--config <file.json>`, `--version`, `--help`, loads the settings, binds `0.0.0.0:<WEB_PORT>`, serves HTTP, handles SIGTERM and SIGINT |
-| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout), `inputs` (input slot registry and connection rules), `nmos` (NMOS node on `mxl-nmos`), `state` (files under `STATE_DIR`), `engine` (recording engine, milestone 1, not yet started by the binary) |
+| `arec` | The binary. Parses `--config <file.json>`, `--version`, `--help`, loads the settings, starts the engine (libmxl loaded at run time), binds `0.0.0.0:<WEB_PORT>` and `0.0.0.0:<NMOS_PORT>`, serves HTTP, REST API and WebSocket, handles SIGTERM and SIGINT |
+| `arec-core` | The library. `config` (environment > JSON file > defaults, validation, exit codes), `http` (`/livez`, `/readyz`, `/metrics`, graceful drain with timeout), `inputs` (input slot registry and connection rules), `nmos` (NMOS node on `mxl-nmos`), `state` (files under `STATE_DIR`), `engine` (recording engine), `control` (wires engine, registry and node; commands, sampler, metrics), `api` (REST and WebSocket), `takes` (the take library) |
 
-There is no MXL media code, audio or WebRTC code yet. `/readyz` is 503 until the registry has
-accepted the NMOS node (when a registry is configured), and ready at once without one;
-flows do not exist yet (see [roadmap](roadmap.md), contract rule V7).
+There is no WebRTC code yet. `/readyz` is 503 until the registry has accepted the NMOS node
+(when a registry is configured), `STATE_DIR` and `LIBRARY_DIR` are writable and libmxl is
+loaded (see [roadmap](roadmap.md), contract rule V7). The service starts without libmxl and
+says why it is not ready. The REST API and the WebSocket are described in [api.md](api.md).
 
 ```mermaid
 flowchart LR
@@ -26,13 +27,28 @@ flowchart LR
     subgraph core["crate arec-core (library)"]
         CFG["config: env, JSON file, defaults"]
         HTTP["http: livez, readyz, metrics"]
-        ENG["engine: reader, ring, writer, takes (not wired yet)"]
+        API["api: REST and WebSocket"]
+        CTL["control: recorder, policy, sampler"]
+        REG["inputs and nmos: slots, IS-04, IS-05"]
+        ENG["engine: reader, ring, writer, takes"]
     end
     CLI --> CFG
     CLI --> HTTP
-    SIG --> HTTP
-    HTTP -. "later" .-> ENG
+    SIG --> CTL
+    HTTP --> API
+    API --> CTL
+    CTL --> REG
+    CTL --> ENG
+    REG -- "FlowAttach" --> ENG
 ```
+
+`control::Recorder` is the only place that knows engine, registry and node together. The
+registry calls the engine through the `FlowAttach` trait and asks `RecorderPolicy` before every
+connection change (show mode, armed, recording). A **sampler thread** (not a tokio task, the
+engine's lock can be held for a while by `stop_take`) reads levels every 50 ms and the status
+every 250 ms and `send`s them into a bounded broadcast buffer (256 messages); WebSocket handlers
+read from it, so the engine never waits for a client. A client that falls behind the buffer or
+does not take a message within 5 s is closed and gets the whole state when it reconnects.
 
 ## Planned overall structure
 
@@ -58,7 +74,7 @@ flowchart LR
     LTC["LTC receiver"] --> REC
 ```
 
-## Audio path and threads (engine implemented in milestone 1, not yet wired)
+## Audio path and threads (engine implemented in milestone 1, wired in milestone 3)
 
 Recording:
 
@@ -90,7 +106,7 @@ Priorities (planned):
 | Opus encoder (monitoring) | Own thread, never in the audio thread. Recording has priority |
 | Export, also during recording | Throttled, low priority, pauses when the write buffer is full. Recording has priority. Rate and threads: `TODO_` |
 
-Currently `RECORDER_RT_PRIORITY` is only parsed and validated; it is not applied.
+`RECORDER_RT_PRIORITY` is applied to the reader threads (milestone 1); the result is the metric `mxl_recorder_realtime`.
 
 ## Monitoring path (planned, milestone 10)
 
@@ -166,9 +182,10 @@ Details from the specification:
   armed or recording, and in show mode; so is a connection that brings the sum above 64 channels.
   The name of the track is taken from the label of the connected sender (Query API of the
   registry), else from the flow, unless the user has named the track. Active connections are
-  saved in `STATE_DIR/connections.json` and re-applied at start. The engine is connected
-  through the `FlowAttach` trait (`inputs.rs`); until milestone 1 the binary refuses every
-  connection ("recording engine not available"). One NMOS sender per track (not yet implemented) publishes a flow in the
+  saved in `STATE_DIR/connections.json` and re-applied at start (after the armed state of the
+  inputs has been given to the engine). The engine is connected through the `FlowAttach` trait
+  (`inputs.rs`, adapter `control::EngineAttach`); without libmxl every connection is refused with
+  the reason. One NMOS sender per track (not yet implemented) publishes a flow in the
   output domain (`MXL_OUTPUT_DOMAIN_DIR`, `MXL_OUTPUT_DOMAIN_ID`). An additional receiver
   takes the timecode.
 - Not provided: the NMOS WebSocket on `NMOS_PORT` + 1 (`mxl-nmos` has none; `TODO_` whether it is needed).
@@ -179,10 +196,11 @@ Details from the specification:
 
 ## HTTP surface
 
-Implemented today: `/livez`, `/readyz`, `/metrics` on the web port. Planned: REST API and
-WebSocket (milestone 3, details `TODO_`), widgets, config export and import
+Implemented: `/livez`, `/readyz`, `/metrics` and the REST API with the WebSocket under
+`/api/v1` on the web port (milestone 3, draft in specification 12.2 and 12.3, see
+[api.md](api.md)). Planned: widgets, config export and import
 (`GET/POST /api/v1/config/export|import`, contract rule V10). Authentication through
-`API_TOKEN` (method `TODO_`).
+`API_TOKEN` (method `TODO_`): **the API is open today.**
 
 ## Web UI
 

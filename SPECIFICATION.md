@@ -205,7 +205,8 @@ Funktion `receiver`). aRec übernimmt diese Form (Milestone 2).
   dem Grenzwert; Schwelle und Dauer: `TODO_`). Eine **scharfgeschaltete Spur ohne
   Verbindung** wird deutlich markiert. **Alle scharf** meldet die Zahl der nicht
   verbundenen Spuren. Die Aufnahme wird dadurch **nie blockiert**.
-- Metrik und API-Zustand pro Spur (verbunden, Signal): Name `TODO_`.
+- Metrik und API-Zustand pro Spur (verbunden, Signal): Name `TODO_`; Vorschlag in 12.2
+  (`connection.state`: `disconnected`, `pending`, `connected`, `no_signal`).
 - Summe über 64 Kanäle: Die Verbindung wird abgelehnt, der Benutzer bekommt eine Meldung.
   Im IS-05 ist das eine Ablehnung des Aktivierungs-Callbacks: HTTP 500 mit der Begründung im
   Feld `debug`, `active` bleibt unverändert (Annahme, so verhält sich `mxl-nmos`). Der
@@ -588,7 +589,9 @@ zeigt; Cursor und Pegelanzeigen laufen dem Ton voraus. Die Kompensation lässt d
   - Export ist nur im Edit-Modus möglich (9.2).
   - Lernen und Zuordnen von Funktionen nur im Edit-Modus (6.7).
   - Durchschleifen (3.4), Marker setzen, Scharfschalten und Mithören bleiben bedienbar.
-- Der aktuelle Modus MUSS als Metrik `mxl_recorder_mode` sichtbar sein.
+- Der aktuelle Modus MUSS als Metrik `mxl_recorder_mode` sichtbar sein. Umschalten: `PUT /api/v1/mode` (12.2,
+  Vorschlag). Im Backend (Milestone 3) sperrt der Show-Modus die Verbindungsänderung und das
+  Entfernen eines Eingangs (3.6); die übrigen Sperren dieser Liste gehören zu Milestone 13.
 
 ## 11. Konfiguration
 
@@ -610,6 +613,7 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | NMOS_REGISTRY_ADDRESS / _PORT | nicht gesetzt |
 | NMOS_QUERY_ADDRESS / _PORT | nicht gesetzt (mit Registry: Adresse der Registry, Port der Registry + 1) |
 | NMOS_DNS_SD | false (`true` ist in diesem Build ein Fehler, Exit 78, solange `mxl-nmos` ohne Feature `dns-sd` gebaut ist) |
+| MXL_LIB_PATH | nicht gesetzt (Vorschlag, Milestone 3): Verzeichnis mit `libmxl.so.1`; ohne Wert sucht der Linker (`LD_LIBRARY_PATH`); der Wert `off` lädt libmxl nicht (nur Entwicklung und Tests ohne libmxl, die Engine meldet "nicht verfügbar") |
 | MXL_DOMAIN_SCAN_PATH | /Volumes/mxl |
 | MXL_OUTPUT_DOMAIN_DIR, MXL_OUTPUT_DOMAIN_ID | nicht gesetzt |
 | MXL_HISTORY_DURATION_NS | 200000000 |
@@ -634,15 +638,159 @@ Exit-Code 143.
 
 ## 12. HTTP-Schnittstelle
 
+### 12.1 Probes und Metriken
+
 - `/livez`: 200, solange der Prozess läuft.
-- `/readyz`: 503 bis bereit, danach 200. Bereit heisst mit konfigurierter Registry: die
-  Registry hat den Node angenommen (bleibt danach bereit, auch wenn die Registry ausfällt);
-  ohne Registry sofort. Flows und Engine kommen mit Milestone 1 hinzu (V7).
-- `/metrics`: Prometheus-Text, Präfix `mxl_recorder_`; mindestens
-  `mxl_recorder_build_info` und `mxl_recorder_mode`.
-- REST-API und WebSocket: TODO_ (Milestone 3). Authentisierung über `API_TOKEN`
-  (Verfahren TODO_).
+- `/readyz`: 503 bis bereit, danach 200. Die Antwort nennt bei 503 den Grund im Text. Bereit
+  heisst (Milestone 3):
+  1. mit konfigurierter Registry: die Registry hat den Node angenommen (bleibt danach bereit,
+     auch wenn die Registry ausfällt); ohne Registry gilt die Bedingung als erfüllt;
+  2. `STATE_DIR` und `LIBRARY_DIR` sind beschreibbar (Probedatei, Prüfung beim Start und danach
+     etwa alle 5 s; `LIBRARY_DIR` wird bei Bedarf angelegt);
+  3. libmxl ist geladen (11, `MXL_LIB_PATH`). Bei `MXL_LIB_PATH=off` entfällt diese Bedingung
+     (Entwicklung und Tests); die Engine ist dann "nicht verfügbar" (12.2).
+
+  Der Dienst startet auch ohne libmxl (Exit 78 gibt es dafür nicht): `/livez` bleibt 200,
+  `/readyz` bleibt 503 mit dem Ladefehler, Eingänge lassen sich anlegen und benennen, aber
+  keine Verbindung und keine Aufnahme kommen zustande.
+- `/metrics`: Prometheus-Text, Präfix `mxl_recorder_`; mindestens `mxl_recorder_build_info` und
+  `mxl_recorder_mode`. **Vorschlag (Namen noch nicht bestätigt, Milestone 3)**:
+
+  | Metrik | Typ | Bedeutung |
+  |---|---|---|
+  | `mxl_recorder_realtime` | gauge | 1, wenn `RECORDER_RT_PRIORITY` gesetzt und für alle Lese-Threads wirksam ist (V12), sonst 0 |
+  | `mxl_recorder_engine_available` | gauge | 1, wenn libmxl geladen ist |
+  | `mxl_recorder_nmos_registered` | gauge | 1, wenn die Registry den Node gerade hält (`is_registered`) |
+  | `mxl_recorder_recording` | gauge | 1, solange ein Take läuft |
+  | `mxl_recorder_takes_total` | counter | seit Prozessstart abgeschlossene Takes |
+  | `mxl_recorder_inputs` | gauge | Zahl der Eingangs-Slots |
+  | `mxl_recorder_inputs_armed` | gauge | Zahl der scharfen Eingänge |
+  | `mxl_recorder_connected_channels` | gauge | Summe der Kanäle aller verbundenen Slots (höchstens 64) |
+  | `mxl_recorder_write_buffer_fill` | gauge | Füllstand des vollsten Ringpuffers, 0 bis 1 (8.3) |
+  | `mxl_recorder_free_bytes` | gauge | freier Platz auf dem Volume von `LIBRARY_DIR` (fehlt, wenn unbekannt) |
+  | `mxl_recorder_gap_events_total{input}` | counter | Lücken der Quelle pro Eingang (3.6) |
+  | `mxl_recorder_gap_frames_total{input}` | counter | Frames in diesen Lücken (Stille) |
+  | `mxl_recorder_overrun_frames_total{input}` | counter | Frames, die der Schreib-Thread zu spät abholte (Annahme A8) |
+  | `mxl_recorder_errors_total{input,cause}` | counter | Fehler pro Ursache, `cause` = `read` oder `write` |
+  | `mxl_recorder_websocket_clients` | gauge | verbundene WebSocket-Clients |
+
+  Die Zähler pro Eingang beginnen bei 0, wenn der Eingang neu verbunden wird (sie gehören zur
+  Engine-Verbindung); Prometheus behandelt das als Zähler-Reset. Weitere Namen (Ringaufnahme,
+  CPU/RAM, 3.1, 8.3): `TODO_`.
+
+### 12.2 REST-API (Entwurf, Milestone 3)
+
+Allgemein:
+
+- Präfix `/api/v1`. Anfragen und Antworten sind JSON (UTF-8). Feldnamen in camelCase, wie im
+  Prototyp `web/` (`armed`, `nameUser`, Format-Kennungen `mono`, `stereo`, `3.0`, `4.0`,
+  `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>`; `amb1` wird nie automatisch vergeben, 3.6).
+- Die **Spur der Oberfläche ist der Eingangs-Slot**: `id` = Slot-Schlüssel `in-<n>` (3.6).
+  Gruppen, Clips, Marker, Edit-Liste und Export gibt es noch nicht (Milestones 5 bis 11).
+- Fehler: `{"error":{"code":"<kennung>","message":"<Text, englisch>"}}`. Statuscodes: 400
+  `invalid_request`, 404 `not_found`, 409 Sperre oder Zustandskonflikt (`show_mode`, `armed`,
+  `recording`, `already_recording`, `not_recording`, `nothing_armed`, `take_exists`,
+  `take_running`), 503 `engine_unavailable` (libmxl nicht geladen) oder `shutting_down`, 500
+  `internal`. Das Wort hinter `message` ist nicht stabil; maschinenlesbar ist `code`.
+- **Authentisierung: `TODO_`** (Verfahren offen, 12.4). `API_TOKEN` wird gelesen, aber in
+  Milestone 3 noch nicht geprüft; die API ist offen.
+- Anfragen, die den Zustand ändern, antworten 503 `shutting_down`, sobald das Beenden läuft.
+
+| Methode und Pfad | Wirkung |
+|---|---|
+| `GET /api/v1/version` | `{name, version, apiVersion}` (`apiVersion` 1) |
+| `GET /api/v1/health` | Bereitschaft im Detail (wie `/readyz`): `{ready, reasons[], nmos{required, registered}, stateDir{writable}, libraryDir{writable}, libmxl{required, loaded, error}}` |
+| `GET /api/v1/state` | vollständiger Zustand (unten) |
+| `GET /api/v1/inputs` | `{inputs:[input]}` |
+| `POST /api/v1/inputs` | legt einen Eingang an (Receiver wird registriert, 3.6); Antwort 201 mit dem `input`. Kein Body nötig |
+| `GET /api/v1/inputs/{id}` | ein `input`, 404 bei unbekannter Kennung |
+| `PATCH /api/v1/inputs/{id}` | Body `{name?, armed?}`. `name` als Text setzt den Namen und `nameUser` auf true; `name: null` gibt den Namen frei (`nameUser` false, die nächste Verbindung übernimmt wieder den Sendernamen); Text: 1 bis 128 Zeichen nach Trimmen, keine Steuerzeichen (Vorschlag). `armed` schaltet scharf oder unscharf (auch ohne Verbindung und während der Aufnahme, 6.5). Antwort: das `input` |
+| `DELETE /api/v1/inputs/{id}` | entfernt Eingang und Receiver (3.6); 204. 409 bei Sperre (Show-Modus, scharf, Aufnahme) |
+| `POST /api/v1/inputs/arm` | "Alle scharf" / "Alle entschärfen": Body `{armed: true\|false}`; Antwort `{changed, unconnected}` (Zahl geänderter Eingänge, Zahl der scharfen Eingänge ohne Verbindung, 3.6). Die Aufnahme wird nie blockiert; während einer Aufnahme 409 `recording` (6.5) |
+| `GET /api/v1/mode` | `{mode:"edit"\|"show"}` |
+| `PUT /api/v1/mode` | Body `{mode}`; setzt den Modus (10). Der Modus ist nicht persistent und startet als `edit` (Vorschlag, `TODO_` bestätigen) |
+| `GET /api/v1/transport` | `{recording: null \| {takeId, name, startIndex}}` |
+| `POST /api/v1/transport/record` | startet einen Take; Body optional `{name?, id?}`. Ohne `id` wird eine UUID (32 Hex-Zeichen) vergeben, ohne `name` `Take <erste 8 Zeichen der id>` (Vorschlag; die Oberfläche füllt den Namen vor, 5). Antwort 201 `{recording}`. 409 `nothing_armed` ohne scharfen, verbundenen Eingang (ein scharfer Eingang ohne Verbindung genügt nicht), 409 `already_recording`, 409 `take_exists`, 400 bei ungültiger `id` (erlaubt `A-Za-z0-9_-`, 1 bis 64), 503 `engine_unavailable` |
+| `POST /api/v1/transport/stop` | stoppt den Take (Dateien werden abgeschlossen); Antwort `{take}` (wie in `GET /takes/{id}`). 409 `not_recording`. Den Schutz vor Doppeltipp innerhalb der ersten Sekunde (3.2) leistet die Oberfläche, nicht die API |
+| `GET /api/v1/takes` | `{takes:[take]}`, aus `LIBRARY_DIR/<id>/take.json`, älteste zuerst (nach `createdUnix`, dann `id`); unlesbare Verzeichnisse werden übersprungen |
+| `GET /api/v1/takes/{id}` | ein `take`, 404 |
+| `DELETE /api/v1/takes/{id}` | löscht den Take endgültig (5.2; Bestätigung ist Sache der Oberfläche); 204. 409 `take_running` für den laufenden Take. Nur Verzeichnisse mit `take.json` werden gelöscht |
+| `GET /api/v1/ws` | WebSocket (12.3) |
+
+**`input`**:
+
+```json
+{
+  "id": "in-1", "number": 1,
+  "nmosId": "<UUID des Receivers>", "label": "aRec Eingang 1",
+  "name": "Stage Mics", "nameUser": false,
+  "format": "stereo", "channels": 2,
+  "armed": false, "armedUnconnected": false,
+  "connection": {"state": "connected", "domainId": "<UUID>", "flowId": "<UUID>", "senderId": "<UUID>"},
+  "level": {"peakDb": -12.3, "rmsDb": -20.1},
+  "live": {"gapEvents": 0, "gapFrames": 0, "overrunFrames": 0, "readErrors": 0,
+           "writeErrors": 0, "recordedFrames": 0, "bufferFill": 0.0, "lastError": null}
+}
+```
+
+- `name`: Text oder `null` (noch kein Name: die Oberfläche zeigt `label`). `format` und `channels`:
+  aus der Verbindung (3.6 Tabelle); `null` und 0 ohne Verbindung.
+- `connection.state` (Vorschlag, Name `TODO_` in 3.6 bestätigen): `disconnected` (IS-05 nicht
+  aktiv), `pending` (aktiviert, der Flow existiert noch nicht), `connected` (Flow offen, die
+  Engine liest Blöcke) und `no_signal` (Flow offen, der letzte Block war nicht lesbar; die
+  Pegelschwelle aus 3.6 ist weiter `TODO_`). Die Ids fehlen bei `disconnected`.
+  Vorschlag für die Farben der Oberfläche: grau = `disconnected`, grün = `connected`, orange =
+  `pending` oder `no_signal`, rot = `armedUnconnected` oder `live.lastError` gesetzt.
+- `armedUnconnected`: scharf ohne Verbindung (3.6: deutlich markieren).
+- `level`: Spitze und RMS in dBFS (höchster Kanal, letzter Messschritt, Untergrenze -120), `null`
+  ohne Verbindung. `live`: Zähler der Engine, `null` ohne Verbindung.
+
+**`state`**: `{version, mode, engine{available, error, realtime}, recording, inputs[], status{connectedChannels,
+armedUnconnected, writeBufferFill, freeBytes}}`; `freeBytes` ist `null`, wenn unbekannt.
+
+**`take`**: `{id, name, createdUnix, complete, startIndex, sampleRate, fileFormat, durationFrames,
+files[{slot, channel, part, file, startIndex, frames}]}`. `complete` ist false, solange der Take
+läuft oder abgestürzt ist (dann sind `files` leer und `durationFrames` null, `TODO_`: Dauer aus den
+Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (Summe über die Teile).
+
+### 12.3 WebSocket `/api/v1/ws` (Entwurf, Milestone 3)
+
+- Server zu Client, je Nachricht ein JSON-Objekt mit `type`. Clients senden nichts (Eingaben
+  werden ignoriert); die Steuerung läuft über die REST-API.
+- **Die erste Nachricht ist der vollständige Zustand**: `{"type":"state","state":{...}}` (wie
+  `GET /api/v1/state`). Danach nur Änderungen:
+
+  | `type` | Inhalt |
+  |---|---|
+  | `input` | `{event, id, input}`: `event` = `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed`, `state` (Wechsel von `connected` und `no_signal`); `input` ist das ganze Objekt (bei `removed` `null`) |
+  | `recording` | `{recording, take}`: Start (`take` null) und Stop (`recording` null, `take` = abgeschlossener Take) |
+  | `mode` | `{mode}` |
+  | `meters` | `{inputs:{"in-1":{peakDb:[..], rmsDb:[..]}}}` je verbundenem Eingang, ein Wert pro Kanal in dBFS (Untergrenze -120), etwa **20 Hz**; keine Nachricht, solange nichts verbunden ist. `peakDb` ist die Spitze seit der vorigen Nachricht, `rmsDb` der RMS der letzten 100 ms (Engine) |
+  | `status` | etwa 1 Hz: `{status{connectedChannels, armedUnconnected, writeBufferFill, freeBytes}, inputs:{"in-1":{live{...}}}}` (Lücken-Zähler, Schreibpuffer, freier Speicher) |
+
+- Die Pegel von 8.1 (10 Hz) gelten für das Mithören; für die Meter der Oberfläche gilt hier 20 Hz
+  (Auftrag Milestone 3, `TODO_` bestätigen).
+- **Die Engine wartet nie auf Clients.** Ein Abtast-Thread liest Pegel und Status und legt sie in
+  einen beschränkten Broadcast-Puffer (256 Nachrichten). Ein Client, der zurückfällt (Puffer
+  überlaufen) oder dessen Schreiben länger als 5 s dauert, wird getrennt; er holt sich beim
+  erneuten Verbinden den vollständigen Zustand.
+
+### 12.4 Offen und Vorschlag
+
+- Authentisierung über `API_TOKEN` (Verfahren `TODO_`), CORS, Begrenzung der Clients.
+- Gruppen, Clips, Marker, Edit-Liste, Export, Formatwahl für nicht verbundene Slots, Mithören
+  (`/downmix`, WHEP) und Timecode: spätere Milestones.
 - Einbettung als Widget nur gemäss `WIDGET_FRAME_ANCESTORS`.
+
+### 12.5 Persistenz (Milestone 3)
+
+- `STATE_DIR/inputs.json`: Slots mit Nummer, Name, `nameUser` und **`armed`** (neu, Vorgabe
+  false; ältere Dateien ohne das Feld bleiben lesbar). Der Schlüsselzähler wächst nur.
+- `STATE_DIR/connections.json`: die aktiven IS-05-Verbindungen. Nach dem Neustart stellt der
+  Dienst zuerst den Scharf-Zustand her und dann über `restore` (ohne Sperrprüfung, 3.6) die
+  Verbindungen.
+- Modus, Aufnahme und Meter sind nicht persistent. Ein laufender Take wird beim Beenden
+  abgeschlossen (V8) und nach dem Neustart nicht fortgesetzt.
 
 ## 13. Web-Oberfläche
 
@@ -705,6 +853,8 @@ Technisch offen (`TODO_`):
   abgelehnten Flows, NMOS-WebSocket auf `NMOS_PORT`+1 (`mxl-nmos` hat keinen)
 - Downmix: Preset-JSON-Aufbau und Präfix der Pfade `/downmix` (8.1), Downmix von
   Ambisonics, 4.0 Quadro im Preset
+- API (12.2, Entwurf): Authentisierung `API_TOKEN`, Namen der Metriken und Zustände (als Vorschlag
+  umgesetzt), Standard-Takename, Modus persistent oder nicht, Dauer abgestürzter Takes
 - Überschreiben: Verhalten bei mehreren betroffenen Clips (3.3)
 - Durchschleifen: Latenz und Umschalten während der Aufnahme (3.4)
 - Schutz guter Takes bei gemischtem Clip-Status (5.1)

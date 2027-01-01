@@ -225,6 +225,8 @@ pub struct SlotView {
     pub number: u32,
     pub name: Option<String>,
     pub name_user_set: bool,
+    /// Armed for recording. Persisted; the control layer passes it to the engine.
+    pub armed: bool,
     pub connection: Connection,
 }
 
@@ -236,11 +238,13 @@ pub enum InputEvent {
     Pending { key: String },
     Disconnected { key: String },
     NameChanged { key: String, name: Option<String> },
+    ArmedChanged { key: String, armed: bool },
 }
 
 struct Slot {
     name: Option<String>,
     name_user_set: bool,
+    armed: bool,
     conn: Connection,
 }
 
@@ -295,6 +299,7 @@ impl Inputs {
                     Slot {
                         name: s.name,
                         name_user_set: s.name_user_set,
+                        armed: s.armed,
                         conn: Connection::Disconnected,
                     },
                 )
@@ -335,6 +340,7 @@ impl Inputs {
                     number: *n,
                     name: s.name.clone(),
                     name_user_set: s.name_user_set,
+                    armed: s.armed,
                 })
                 .collect(),
         };
@@ -377,6 +383,7 @@ impl Inputs {
         let slot = Slot {
             name: None,
             name_user_set: false,
+            armed: false,
             conn: Connection::Disconnected,
         };
         let v = view(number, &slot);
@@ -437,6 +444,28 @@ impl Inputs {
             name,
         });
         Ok(())
+    }
+
+    /// Mark a slot armed or not. Persisted; the engine is told by the control layer.
+    /// `Ok(false)` when nothing changed.
+    pub fn set_armed(&self, key: &str, armed: bool) -> Result<bool, InputError> {
+        let n = slot_number(key).ok_or_else(|| InputError::UnknownSlot(key.into()))?;
+        let mut st = lock(&self.state);
+        let slot = st
+            .slots
+            .get_mut(&n)
+            .ok_or_else(|| InputError::UnknownSlot(key.into()))?;
+        if slot.armed == armed {
+            return Ok(false);
+        }
+        slot.armed = armed;
+        self.persist(&st);
+        drop(st);
+        self.emit(InputEvent::ArmedChanged {
+            key: key.into(),
+            armed,
+        });
+        Ok(true)
     }
 
     /// Apply one IS-05 activation. `Ok` means the parameters are taken (also when the
@@ -678,6 +707,7 @@ fn view(n: u32, s: &Slot) -> SlotView {
         number: n,
         name: s.name.clone(),
         name_user_set: s.name_user_set,
+        armed: s.armed,
         connection: s.conn.clone(),
     }
 }
@@ -1092,6 +1122,41 @@ mod tests {
         r.restore = true;
         block_on(f.inputs.activate(r)).unwrap();
         assert_eq!(f.inputs.connected_channels(), 2);
+    }
+
+    #[test]
+    fn armed_is_kept_persisted_and_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inputs.json");
+        let f = fixture(
+            FakeEngine::default(),
+            Some(path.clone()),
+            SavedInputs::default(),
+        );
+        f.inputs.create_slot();
+        let mut events = f.inputs.subscribe();
+        assert!(!f.inputs.get("in-1").unwrap().armed);
+        assert_eq!(f.inputs.set_armed("in-1", true), Ok(true));
+        assert_eq!(f.inputs.set_armed("in-1", true), Ok(false));
+        assert!(f.inputs.get("in-1").unwrap().armed);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            InputEvent::ArmedChanged {
+                key: "in-1".into(),
+                armed: true
+            }
+        );
+        assert!(events.try_recv().is_err(), "no event when nothing changed");
+        assert_eq!(
+            f.inputs.set_armed("in-9", true),
+            Err(InputError::UnknownSlot("in-9".into()))
+        );
+        // A new registry on the same file has the slot armed (no connection yet).
+        let saved = state::load_inputs(&path).unwrap();
+        let again = fixture(FakeEngine::default(), Some(path), saved);
+        let v = again.inputs.get("in-1").unwrap();
+        assert!(v.armed);
+        assert_eq!(v.connection, Connection::Disconnected);
     }
 
     #[test]

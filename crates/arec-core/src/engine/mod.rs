@@ -506,6 +506,34 @@ impl Engine {
         Ok(())
     }
 
+    /// Is the slot armed (connected or not)? Cheap: no status is built.
+    pub fn slot_armed(&self, slot_key: &str) -> bool {
+        self.lock()
+            .slots
+            .get(slot_key)
+            .is_some_and(|e| e.armed.load(Ordering::Relaxed))
+    }
+
+    /// Is a take running?
+    pub fn is_recording(&self) -> bool {
+        self.lock().take.is_some()
+    }
+
+    /// Drop everything the engine knows about a slot (it was removed). Fails while the
+    /// slot is armed and recording.
+    pub fn forget_slot(&self, slot_key: &str) -> Result<(), Error> {
+        let mut inner = self.lock();
+        if let Some(e) = inner.slots.get(slot_key) {
+            if e.attached.is_some() && Self::recording(&inner, e) {
+                return Err(Error::Busy(slot_key.into()));
+            }
+        }
+        Self::detach_locked(&mut inner, slot_key);
+        inner.slots.remove(slot_key);
+        self.sync_writer_slots(&inner);
+        Ok(())
+    }
+
     /// Display name used in the iXML channel names (default: flow label, else slot key).
     pub fn set_slot_name(&self, slot_key: &str, name: &str) {
         let inner = self.lock();

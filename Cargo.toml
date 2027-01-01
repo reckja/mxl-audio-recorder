@@ -11,7 +11,8 @@ rust-version = "1.97"
 
 [workspace.dependencies]
 arec-core = { path = "crates/arec-core", version = "0.1.0" }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 serde_json = "1"
 tower = { version = "0.5", features = ["util"] }

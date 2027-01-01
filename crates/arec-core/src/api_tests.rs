@@ -1,0 +1,1009 @@
+//! HTTP and WebSocket tests against a real listener on port 0, with the engine on fake
+//! flows (`engine::testing`) and the real input registry and NMOS node.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use uuid::Uuid;
+
+use crate::config::Settings;
+use crate::control::{MxlState, Recorder};
+use crate::engine::testing::{FakeFactory, FakeFlow};
+use crate::engine::{Engine, EngineConfig, MonotonicClock};
+use crate::http::{self, AppState};
+use crate::inputs::ActivationRequest;
+
+const EPOCH: u64 = 1_000_000_000_000_000_000;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct Rig {
+    rec: Arc<Recorder>,
+    app: Arc<AppState>,
+    base: String,
+    http: reqwest::Client,
+    clock: Arc<MonotonicClock>,
+    factory: Arc<FakeFactory>,
+    domain: Uuid,
+    dir: tempfile::TempDir,
+}
+
+fn settings(dir: &std::path::Path) -> Settings {
+    let m: HashMap<String, String> = [
+        ("STATE_DIR", dir.join("state")),
+        ("LIBRARY_DIR", dir.join("library")),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.display().to_string()))
+    .chain([
+        ("NMOS_HOST_ADDRESS".to_string(), "192.0.2.10".to_string()),
+        ("NMOS_SEED".to_string(), "api-test".to_string()),
+    ])
+    .collect();
+    Settings::from_sources(move |k| m.get(k).cloned(), None).unwrap()
+}
+
+fn loaded() -> MxlState {
+    MxlState {
+        required: true,
+        loaded: true,
+        error: None,
+    }
+}
+
+impl Rig {
+    async fn new() -> Rig {
+        Self::with(tempfile::tempdir().unwrap(), loaded()).await
+    }
+
+    async fn with(dir: tempfile::TempDir, mxl: MxlState) -> Rig {
+        let cfg = settings(dir.path());
+        let clock = Arc::new(MonotonicClock::new(EPOCH));
+        let factory = Arc::new(FakeFactory::default());
+        let mut ecfg = EngineConfig::from_settings(&cfg);
+        ecfg.flush_interval = Duration::from_millis(100);
+        let engine = Arc::new(Engine::new(ecfg, factory.clone(), clock.clone()));
+        Self::around(dir, cfg, engine, mxl, clock, factory).await
+    }
+
+    async fn around(
+        dir: tempfile::TempDir,
+        cfg: Settings,
+        engine: Arc<Engine>,
+        mxl: MxlState,
+        clock: Arc<MonotonicClock>,
+        factory: Arc<FakeFactory>,
+    ) -> Rig {
+        let app = AppState::new();
+        let rec = Recorder::build(&cfg, engine, mxl, app.clone()).unwrap();
+        rec.start_background();
+        rec.spawn_readiness();
+        let router = http::router(app.clone()).merge(super::router(rec.clone()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Rig {
+            rec,
+            app,
+            base,
+            http: reqwest::Client::new(),
+            clock,
+            factory,
+            domain: Uuid::new_v4(),
+            dir,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.base)
+    }
+
+    async fn get(&self, path: &str) -> (u16, Value) {
+        let r = self.http.get(self.url(path)).send().await.unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn send(&self, m: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        let mut req = self.http.request(m, self.url(path));
+        if let Some(b) = body {
+            req = req.json(&b);
+        }
+        let r = req.send().await.unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (u16, Value) {
+        self.send(reqwest::Method::POST, path, Some(body)).await
+    }
+
+    async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
+        self.send(reqwest::Method::PATCH, path, Some(body)).await
+    }
+
+    async fn delete(&self, path: &str) -> (u16, Value) {
+        self.send(reqwest::Method::DELETE, path, None).await
+    }
+
+    async fn new_input(&self) -> String {
+        let (st, v) = self.post("/api/v1/inputs", json!({})).await;
+        assert_eq!(st, 201, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    }
+
+    /// A flow with `channels` channels, connected to `slot` through the registry.
+    async fn connect(&self, slot: &str, channels: usize) -> Uuid {
+        let flow = Uuid::new_v4();
+        self.factory.add(
+            self.domain,
+            flow,
+            FakeFlow::new(self.clock.clone(), channels),
+        );
+        self.rec
+            .inputs()
+            .activate(ActivationRequest {
+                slot_key: slot.into(),
+                master_enable: true,
+                domain_id: Some(self.domain),
+                flow_id: Some(flow),
+                sender_id: None,
+                restore: false,
+            })
+            .await
+            .unwrap();
+        flow
+    }
+
+    async fn ws(&self) -> Ws {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/v1/ws", self.base))
+            .await
+            .unwrap();
+        ws
+    }
+
+    fn library(&self) -> PathBuf {
+        self.dir.path().join("library")
+    }
+}
+
+async fn until<F, Fut>(what: &str, mut f: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+async fn input_state(r: &Rig, id: &str) -> Value {
+    r.get(&format!("/api/v1/inputs/{id}")).await.1
+}
+
+/// The next message satisfying `pred`, within 10 s.
+async fn next(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let m = tokio::time::timeout(left, ws.next())
+            .await
+            .expect("timed out waiting for a message")
+            .expect("stream ended")
+            .expect("ws error");
+        if let WsMessage::Text(t) = m {
+            let v: Value = serde_json::from_str(t.as_str()).unwrap();
+            if pred(&v) {
+                return v;
+            }
+        }
+    }
+}
+
+// ---- REST -----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn version_health_and_unknown_paths_are_json() {
+    let r = Rig::new().await;
+    let (st, v) = r.get("/api/v1/version").await;
+    assert_eq!(st, 200);
+    assert_eq!(v["version"], crate::VERSION);
+    assert_eq!(v["apiVersion"], 1);
+    let (st, v) = r.get("/api/v1/nothing").await;
+    assert_eq!(st, 404);
+    assert_eq!(v["error"]["code"], "not_found");
+    until("ready", || async {
+        r.get("/api/v1/health").await.1["ready"] == true
+    })
+    .await;
+    let (_, h) = r.get("/api/v1/health").await;
+    assert_eq!(h["libmxl"]["loaded"], true);
+    assert_eq!(h["stateDir"]["writable"], true);
+    assert_eq!(h["libraryDir"]["writable"], true);
+    assert_eq!(h["nmos"]["required"], false);
+    assert_eq!(h["reasons"], json!([]));
+}
+
+#[tokio::test]
+async fn inputs_are_created_listed_and_deleted() {
+    let r = Rig::new().await;
+    assert_eq!(r.get("/api/v1/inputs").await.1, json!({"inputs": []}));
+    let (st, a) = r.post("/api/v1/inputs", json!({})).await;
+    assert_eq!(st, 201);
+    assert_eq!(a["id"], "in-1");
+    assert_eq!(a["number"], 1);
+    assert_eq!(a["label"], "aRec Eingang 1");
+    assert!(a["nmosId"].as_str().unwrap().parse::<Uuid>().is_ok());
+    assert_eq!(a["name"], Value::Null);
+    assert_eq!(a["nameUser"], false);
+    assert_eq!(a["format"], Value::Null);
+    assert_eq!(a["channels"], 0);
+    assert_eq!(a["armed"], false);
+    assert_eq!(a["connection"], json!({"state": "disconnected"}));
+    assert_eq!(a["level"], Value::Null);
+    assert_eq!(a["live"], Value::Null);
+    // No body at all works too (the route needs none).
+    let (st, _) = r.send(reqwest::Method::POST, "/api/v1/inputs", None).await;
+    assert_eq!(st, 201);
+    let (_, l) = r.get("/api/v1/inputs").await;
+    assert_eq!(l["inputs"].as_array().unwrap().len(), 2);
+    assert_eq!(r.get("/api/v1/inputs/in-1").await.1["id"], "in-1");
+
+    assert_eq!(r.delete("/api/v1/inputs/in-1").await.0, 204);
+    assert_eq!(r.get("/api/v1/inputs/in-1").await.0, 404);
+    let (st, e) = r.delete("/api/v1/inputs/in-1").await;
+    assert_eq!((st, e["error"]["code"].as_str()), (404, Some("not_found")));
+    // The key is not reused.
+    assert_eq!(r.new_input().await, "in-3");
+    // The receivers of the node follow.
+    let receivers = r
+        .rec
+        .node()
+        .node()
+        .resources()
+        .iter()
+        .filter(|d| d["label"].as_str().is_some_and(|l| l.contains("Eingang")))
+        .count();
+    assert_eq!(receivers, 2);
+}
+
+#[tokio::test]
+async fn rename_sets_the_user_flag_and_null_releases_it() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    let (st, v) = r
+        .patch(&format!("/api/v1/inputs/{id}"), json!({"name": "  Kick "}))
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(
+        (v["name"].as_str(), v["nameUser"].as_bool()),
+        (Some("Kick"), Some(true))
+    );
+    // A connection does not overwrite a user name.
+    r.connect(&id, 2).await;
+    assert_eq!(input_state(&r, &id).await["name"], "Kick");
+    let (_, v) = r
+        .patch(&format!("/api/v1/inputs/{id}"), json!({"name": null}))
+        .await;
+    assert_eq!(v["nameUser"], false);
+
+    for bad in [
+        json!({"name": ""}),
+        json!({"name": "   "}),
+        json!({"name": "x".repeat(129)}),
+        json!({"name": "a\u{7}b"}),
+        json!({"name": 5}),
+        json!({"armed": "yes"}),
+        json!({"colour": "red"}),
+    ] {
+        let (st, e) = r.patch(&format!("/api/v1/inputs/{id}"), bad.clone()).await;
+        assert_eq!(st, 400, "{bad}");
+        assert_eq!(e["error"]["code"], "invalid_request");
+    }
+    let raw = r
+        .http
+        .patch(r.url(&format!("/api/v1/inputs/{id}")))
+        .body("{")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(raw.status(), 400);
+    assert_eq!(
+        r.patch("/api/v1/inputs/in-9", json!({"name": "x"})).await.0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn a_connection_gives_format_channels_name_and_levels() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    let flow = r.connect(&id, 2).await;
+    let v = input_state(&r, &id).await;
+    assert_eq!(
+        (v["format"].as_str(), v["channels"].as_u64()),
+        (Some("stereo"), Some(2))
+    );
+    assert_eq!(v["name"], "Fake");
+    assert_eq!(v["nameUser"], false);
+    assert_eq!(v["connection"]["flowId"], flow.to_string());
+    assert_eq!(v["connection"]["domainId"], r.domain.to_string());
+    until("signal and a level", || async {
+        let v = input_state(&r, &id).await;
+        v["connection"]["state"] == "connected"
+            && v["level"]["peakDb"].as_f64().is_some_and(|p| p > -20.0)
+            && v["live"]["gapEvents"] == 0
+    })
+    .await;
+    let (_, s) = r.get("/api/v1/state").await;
+    assert_eq!(s["status"]["connectedChannels"], 2);
+    assert_eq!(s["engine"]["available"], true);
+    assert_eq!(s["mode"], "edit");
+    assert_eq!(s["recording"], Value::Null);
+    // Other widths give the formats of the table.
+    let id2 = r.new_input().await;
+    r.connect(&id2, 5).await;
+    assert_eq!(input_state(&r, &id2).await["format"], "n5");
+}
+
+#[tokio::test]
+async fn the_connection_is_locked_when_armed_recording_or_in_show_mode() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    r.connect(&id, 1).await;
+    let req = |flow: Uuid| ActivationRequest {
+        slot_key: id.clone(),
+        master_enable: true,
+        domain_id: Some(r.domain),
+        flow_id: Some(flow),
+        sender_id: None,
+        restore: false,
+    };
+    let other = Uuid::new_v4();
+    r.factory
+        .add(r.domain, other, FakeFlow::new(r.clock.clone(), 1));
+
+    // Show mode.
+    assert_eq!(
+        r.send(
+            reqwest::Method::PUT,
+            "/api/v1/mode",
+            Some(json!({"mode": "show"}))
+        )
+        .await
+        .0,
+        200
+    );
+    let e = r.rec.inputs().activate(req(other)).await.unwrap_err();
+    assert_eq!(e.to_string(), "the connection is locked in show mode");
+    let (st, v) = r.delete(&format!("/api/v1/inputs/{id}")).await;
+    assert_eq!((st, v["error"]["code"].as_str()), (409, Some("show_mode")));
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "edit"})),
+    )
+    .await;
+
+    // Armed.
+    assert_eq!(
+        r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+            .await
+            .0,
+        200
+    );
+    let e = r.rec.inputs().activate(req(other)).await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "the connection is locked while the track is armed"
+    );
+    let (st, v) = r.delete(&format!("/api/v1/inputs/{id}")).await;
+    assert_eq!((st, v["error"]["code"].as_str()), (409, Some("armed")));
+
+    // Recording.
+    assert_eq!(r.post("/api/v1/transport/record", json!({})).await.0, 201);
+    let e = r.rec.inputs().activate(req(other)).await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "the connection is locked while the track is recording"
+    );
+    let (st, v) = r.delete(&format!("/api/v1/inputs/{id}")).await;
+    assert_eq!((st, v["error"]["code"].as_str()), (409, Some("recording")));
+    assert_eq!(r.post("/api/v1/transport/stop", json!({})).await.0, 200);
+
+    // Disarmed: free again, and the restore at start-up never asks.
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": false}))
+        .await;
+    r.rec.inputs().activate(req(other)).await.unwrap();
+    assert_eq!(r.delete(&format!("/api/v1/inputs/{id}")).await.0, 204);
+}
+
+#[tokio::test]
+async fn arm_all_reports_the_unconnected_and_never_blocks() {
+    let r = Rig::new().await;
+    let (a, b) = (r.new_input().await, r.new_input().await);
+    r.connect(&a, 1).await;
+    let (st, v) = r.post("/api/v1/inputs/arm", json!({"armed": true})).await;
+    assert_eq!((st, &v), (200, &json!({"changed": 2, "unconnected": 1})));
+    let vb = input_state(&r, &b).await;
+    assert_eq!(
+        (vb["armed"].as_bool(), vb["armedUnconnected"].as_bool()),
+        (Some(true), Some(true))
+    );
+    assert_eq!(input_state(&r, &a).await["armedUnconnected"], false);
+    let (_, s) = r.get("/api/v1/state").await;
+    assert_eq!(s["status"]["armedUnconnected"], 1);
+    // Recording starts with the connected one only.
+    assert_eq!(r.post("/api/v1/transport/record", json!({})).await.0, 201);
+    let (st, v) = r.post("/api/v1/inputs/arm", json!({"armed": false})).await;
+    assert_eq!((st, v["error"]["code"].as_str()), (409, Some("recording")));
+    r.post("/api/v1/transport/stop", json!({})).await;
+    let (_, v) = r.post("/api/v1/inputs/arm", json!({"armed": false})).await;
+    assert_eq!(v, json!({"changed": 2, "unconnected": 0}));
+    assert_eq!(
+        r.post("/api/v1/inputs/arm", json!({"armed": 1})).await.0,
+        400
+    );
+    assert_eq!(r.post("/api/v1/inputs/arm", json!({})).await.0, 400);
+}
+
+#[tokio::test]
+async fn transport_records_a_take_with_files_and_the_library_lists_it() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    // Nothing armed: no take.
+    let (st, e) = r.post("/api/v1/transport/record", json!({})).await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (409, Some("nothing_armed"))
+    );
+    let (st, e) = r.post("/api/v1/transport/stop", json!({})).await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (409, Some("not_recording"))
+    );
+    // Armed but not connected: still no take (and arming itself was not blocked).
+    let lonely = r.new_input().await;
+    r.patch(&format!("/api/v1/inputs/{lonely}"), json!({"armed": true}))
+        .await;
+    assert_eq!(r.post("/api/v1/transport/record", json!({})).await.0, 409);
+    r.delete(&format!("/api/v1/inputs/{lonely}")).await; // armed: locked
+    r.patch(&format!("/api/v1/inputs/{lonely}"), json!({"armed": false}))
+        .await;
+    assert_eq!(r.delete(&format!("/api/v1/inputs/{lonely}")).await.0, 204);
+    // A connection is locked while armed (3.6), so connect first, then arm.
+    r.connect(&id, 2).await;
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let (st, e) = r
+        .post("/api/v1/transport/record", json!({"id": "../x"}))
+        .await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (400, Some("invalid_request"))
+    );
+    let (st, v) = r
+        .post(
+            "/api/v1/transport/record",
+            json!({"id": "take-1", "name": "Soundcheck"}),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["recording"]["takeId"], "take-1");
+    assert_eq!(v["recording"]["name"], "Soundcheck");
+    assert!(v["recording"]["startIndex"].as_u64().unwrap() > 0);
+    assert_eq!(
+        r.get("/api/v1/transport").await.1["recording"]["takeId"],
+        "take-1"
+    );
+    assert_eq!(
+        r.get("/api/v1/state").await.1["recording"]["name"],
+        "Soundcheck"
+    );
+    let (st, e) = r.post("/api/v1/transport/record", json!({})).await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (409, Some("already_recording"))
+    );
+    // The running take cannot be deleted.
+    let (st, e) = r.delete("/api/v1/takes/take-1").await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (409, Some("take_running"))
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let (st, v) = r.post("/api/v1/transport/stop", json!({})).await;
+    assert_eq!(st, 200, "{v}");
+    let take = &v["take"];
+    assert_eq!(
+        (take["id"].as_str(), take["name"].as_str()),
+        (Some("take-1"), Some("Soundcheck"))
+    );
+    assert_eq!(take["complete"], true);
+    assert_eq!(take["sampleRate"], 48000);
+    assert_eq!(take["files"].as_array().unwrap().len(), 2);
+    assert!(take["durationFrames"].as_u64().unwrap() > 10_000);
+    assert!(r.library().join("take-1").join("in-1_01.wav").exists());
+    assert_eq!(r.get("/api/v1/transport").await.1["recording"], Value::Null);
+
+    // A take without name and id gets a generated one.
+    let (_, v) = r.post("/api/v1/transport/record", json!({})).await;
+    let gen = v["recording"]["takeId"].as_str().unwrap().to_string();
+    assert_eq!(gen.len(), 32);
+    assert_eq!(v["recording"]["name"], format!("Take {}", &gen[..8]));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.post("/api/v1/transport/stop", json!({})).await;
+
+    let (_, l) = r.get("/api/v1/takes").await;
+    let ids: Vec<&str> = l["takes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&"take-1") && ids.contains(&gen.as_str()));
+    assert_eq!(r.get("/api/v1/takes/take-1").await.1["name"], "Soundcheck");
+    assert_eq!(r.get("/api/v1/takes/nope").await.0, 404);
+    assert_eq!(r.get("/api/v1/takes/..%2F..").await.0, 404);
+
+    assert_eq!(r.delete("/api/v1/takes/take-1").await.0, 204);
+    assert!(!r.library().join("take-1").exists());
+    assert_eq!(r.delete("/api/v1/takes/take-1").await.0, 404);
+    assert_eq!(
+        r.get("/api/v1/takes").await.1["takes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // The counter of the metrics saw both.
+    let m = r
+        .http
+        .get(r.url("/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(m.contains("mxl_recorder_takes_total 2"), "{m}");
+}
+
+#[tokio::test]
+async fn the_engine_without_libmxl_says_why() {
+    let r = Rig::with(
+        tempfile::tempdir().unwrap(),
+        MxlState {
+            required: true,
+            loaded: false,
+            error: Some("cannot load libmxl.so.1: not found".into()),
+        },
+    )
+    .await;
+    let id = r.new_input().await;
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    let (st, e) = r.post("/api/v1/transport/record", json!({})).await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (503, Some("engine_unavailable"))
+    );
+    assert!(e["error"]["message"].as_str().unwrap().contains("libmxl"));
+    let (_, s) = r.get("/api/v1/state").await;
+    assert_eq!(s["engine"]["available"], false);
+    assert!(s["engine"]["error"].as_str().unwrap().contains("libmxl"));
+    // /readyz follows: 503 with the reason, /livez stays 200.
+    until("not ready with a reason", || async {
+        let resp = r.http.get(r.url("/readyz")).send().await.unwrap();
+        resp.status() == 503 && resp.text().await.unwrap().contains("libmxl")
+    })
+    .await;
+    assert_eq!(
+        r.http.get(r.url("/livez")).send().await.unwrap().status(),
+        200
+    );
+    let (_, h) = r.get("/api/v1/health").await;
+    assert_eq!(h["ready"], false);
+    assert_eq!(h["libmxl"]["loaded"], false);
+}
+
+#[tokio::test]
+async fn an_unwritable_library_keeps_the_service_not_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    // LIBRARY_DIR below a file cannot be created.
+    std::fs::write(dir.path().join("library"), "in the way").unwrap();
+    let r = Rig::with(dir, loaded()).await;
+    until("not ready", || async {
+        let resp = r.http.get(r.url("/readyz")).send().await.unwrap();
+        resp.status() == 503 && resp.text().await.unwrap().contains("LIBRARY_DIR")
+    })
+    .await;
+    assert_eq!(
+        r.get("/api/v1/health").await.1["libraryDir"]["writable"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn the_mode_is_switched_and_shown_in_the_metrics() {
+    let r = Rig::new().await;
+    assert_eq!(r.get("/api/v1/mode").await.1, json!({"mode": "edit"}));
+    assert_eq!(
+        r.send(
+            reqwest::Method::PUT,
+            "/api/v1/mode",
+            Some(json!({"mode": "show"}))
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(r.get("/api/v1/mode").await.1, json!({"mode": "show"}));
+    let m = r
+        .http
+        .get(r.url("/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(m.contains("mxl_recorder_mode{mode=\"show\"} 1"));
+    let (st, e) = r
+        .send(
+            reqwest::Method::PUT,
+            "/api/v1/mode",
+            Some(json!({"mode": "party"})),
+        )
+        .await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (400, Some("invalid_request"))
+    );
+    assert_eq!(r.app.mode(), crate::http::Mode::Show);
+}
+
+#[tokio::test]
+async fn metrics_have_the_proposed_names_and_only_the_prefix() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    r.connect(&id, 2).await;
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let m = r
+        .http
+        .get(r.url("/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for line in [
+        "mxl_recorder_realtime 0",
+        "mxl_recorder_engine_available 1",
+        "mxl_recorder_nmos_registered 0",
+        "mxl_recorder_recording 0",
+        "mxl_recorder_takes_total 0",
+        "mxl_recorder_inputs 1",
+        "mxl_recorder_inputs_armed 1",
+        "mxl_recorder_connected_channels 2",
+        "mxl_recorder_websocket_clients 0",
+        "mxl_recorder_gap_events_total{input=\"in-1\"} 0",
+        "mxl_recorder_gap_frames_total{input=\"in-1\"} 0",
+        "mxl_recorder_overrun_frames_total{input=\"in-1\"} 0",
+        "mxl_recorder_errors_total{input=\"in-1\",cause=\"read\"} 0",
+        "mxl_recorder_errors_total{input=\"in-1\",cause=\"write\"} 0",
+    ] {
+        assert!(m.lines().any(|l| l == line), "missing {line}\n{m}");
+    }
+    assert!(m.contains("mxl_recorder_write_buffer_fill "));
+    assert!(m.contains("mxl_recorder_free_bytes "));
+    for l in m.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        assert!(l.starts_with("mxl_recorder_"), "{l}");
+    }
+}
+
+#[tokio::test]
+async fn a_restart_restores_inputs_names_and_the_armed_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Rig::with(dir, loaded()).await;
+    let a = first.new_input().await;
+    let b = first.new_input().await;
+    first
+        .patch(
+            &format!("/api/v1/inputs/{a}"),
+            json!({"name": "Publikum", "armed": true}),
+        )
+        .await;
+    first.delete(&format!("/api/v1/inputs/{b}")).await;
+    let Rig { dir, rec, .. } = first;
+    drop(rec);
+
+    // A new process on the same STATE_DIR.
+    let second = Rig::with(dir, loaded()).await;
+    assert!(
+        second.rec.engine().slot_armed("in-1"),
+        "the engine is armed again"
+    );
+    let (_, l) = second.get("/api/v1/inputs").await;
+    let inputs = l["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["id"], "in-1");
+    assert_eq!(inputs[0]["name"], "Publikum");
+    assert_eq!(inputs[0]["nameUser"], true);
+    assert_eq!(inputs[0]["armed"], true);
+    assert_eq!(inputs[0]["armedUnconnected"], true);
+    // The counter goes on: in-2 was deleted, its number is not reused.
+    assert_eq!(second.new_input().await, "in-3");
+}
+
+// ---- WebSocket ------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_websocket_starts_with_the_state_then_sends_changes() {
+    let r = Rig::new().await;
+    let pre = r.new_input().await;
+    let mut ws = r.ws().await;
+    let first = match ws.next().await.unwrap().unwrap() {
+        WsMessage::Text(t) => serde_json::from_str::<Value>(t.as_str()).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(first["type"], "state");
+    assert_eq!(first["state"]["inputs"][0]["id"], pre);
+    assert_eq!(first["state"]["mode"], "edit");
+    assert_eq!(r.rec.ws_clients(), 1);
+
+    let id = r.new_input().await;
+    let m = next(&mut ws, |m| m["type"] == "input" && m["event"] == "created").await;
+    assert_eq!(
+        (m["id"].as_str(), m["input"]["id"].as_str()),
+        (Some(id.as_str()), Some(id.as_str()))
+    );
+
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"name": "Bass"}))
+        .await;
+    let m = next(&mut ws, |m| m["event"] == "renamed").await;
+    assert_eq!(m["input"]["name"], "Bass");
+
+    r.connect(&id, 2).await;
+    let m = next(&mut ws, |m| m["event"] == "connected").await;
+    assert_eq!(m["input"]["format"], "stereo");
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    let m = next(&mut ws, |m| m["event"] == "armed").await;
+    assert_eq!(m["input"]["armed"], true);
+
+    // Levels at about 20 Hz: one value per channel.
+    let m = next(&mut ws, |m| m["type"] == "meters").await;
+    assert_eq!(m["inputs"][&id]["peakDb"].as_array().unwrap().len(), 2);
+    assert_eq!(m["inputs"][&id]["rmsDb"].as_array().unwrap().len(), 2);
+    let t0 = Instant::now();
+    let mut n = 0;
+    while t0.elapsed() < Duration::from_millis(1000) {
+        next(&mut ws, |m| m["type"] == "meters").await;
+        n += 1;
+    }
+    assert!((10..=30).contains(&n), "{n} meter messages in 1 s");
+
+    // Status about once a second: counters, buffer, free space.
+    let m = next(&mut ws, |m| m["type"] == "status").await;
+    assert_eq!(m["status"]["connectedChannels"], 2);
+    assert!(m["status"]["writeBufferFill"].is_number());
+    assert_eq!(m["inputs"][&id]["live"]["gapFrames"], 0);
+
+    r.post("/api/v1/transport/record", json!({"id": "t1"}))
+        .await;
+    let m = next(&mut ws, |m| m["type"] == "recording").await;
+    assert_eq!(m["recording"]["takeId"], "t1");
+    assert_eq!(m["take"], Value::Null);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.post("/api/v1/transport/stop", json!({})).await;
+    let m = next(&mut ws, |m| {
+        m["type"] == "recording" && m["recording"].is_null()
+    })
+    .await;
+    assert_eq!(m["take"]["id"], "t1");
+    assert_eq!(m["take"]["complete"], true);
+
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "show"})),
+    )
+    .await;
+    assert_eq!(next(&mut ws, |m| m["type"] == "mode").await["mode"], "show");
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": false}))
+        .await;
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "edit"})),
+    )
+    .await;
+    r.delete(&format!("/api/v1/inputs/{id}")).await;
+    let m = next(&mut ws, |m| m["event"] == "removed").await;
+    assert_eq!(
+        (m["id"].as_str(), m["input"].clone()),
+        (Some(id.as_str()), Value::Null)
+    );
+
+    drop(ws);
+    until("client counted out", || async { r.rec.ws_clients() == 0 }).await;
+}
+
+#[tokio::test]
+async fn a_loss_of_signal_is_announced_as_a_state_change() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    let flow = r.connect(&id, 1).await;
+    let f = FakeFlow::new(r.clock.clone(), 1);
+    r.factory.add(r.domain, flow, f.clone());
+    until("connected", || async {
+        input_state(&r, &id).await["connection"]["state"] == "connected"
+    })
+    .await;
+    // Re-attach on the flow we control.
+    let mut ws = r.ws().await;
+    next(&mut ws, |m| m["type"] == "state").await;
+    r.rec
+        .inputs()
+        .activate(ActivationRequest {
+            slot_key: id.clone(),
+            master_enable: false,
+            domain_id: None,
+            flow_id: None,
+            sender_id: None,
+            restore: false,
+        })
+        .await
+        .unwrap();
+    next(&mut ws, |m| m["event"] == "disconnected").await;
+    r.rec
+        .inputs()
+        .activate(ActivationRequest {
+            slot_key: id.clone(),
+            master_enable: true,
+            domain_id: Some(r.domain),
+            flow_id: Some(flow),
+            sender_id: None,
+            restore: false,
+        })
+        .await
+        .unwrap();
+    next(&mut ws, |m| m["event"] == "connected").await;
+    until("signal", || async {
+        input_state(&r, &id).await["connection"]["state"] == "connected"
+    })
+    .await;
+    // Messages from the start-up of the reader (a short "no signal" before the first
+    // block) must not be taken for the outage.
+    let until_t = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < until_t {
+        let _ = tokio::time::timeout(Duration::from_millis(100), ws.next()).await;
+    }
+    f.set_outage(true);
+    let m = next(&mut ws, |m| {
+        m["event"] == "state" && m["input"]["connection"]["state"] == "no_signal"
+    })
+    .await;
+    assert_eq!(m["id"], id);
+    f.set_outage(false);
+    next(&mut ws, |m| {
+        m["event"] == "state" && m["input"]["connection"]["state"] == "connected"
+    })
+    .await;
+    let v = input_state(&r, &id).await;
+    assert!(v["live"]["gapEvents"].as_u64().unwrap() >= 1, "{v}");
+}
+
+#[tokio::test]
+async fn a_stalled_client_is_dropped_and_never_holds_anything_up() {
+    let r = Rig::new().await;
+    r.rec.set_ws_send_timeout(Duration::from_millis(500));
+    // A client that completes the handshake and then never reads.
+    let mut stalled = r.ws().await;
+    until("counted", || async { r.rec.ws_clients() == 1 }).await;
+
+    // Far more data than the socket buffers and the broadcast buffer hold.
+    let message: Arc<str> = Arc::from(json!({"type": "test", "pad": "x".repeat(8192)}).to_string());
+    let t0 = Instant::now();
+    for _ in 0..20_000 {
+        r.rec.publish_raw(message.clone());
+    }
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "publishing must not wait for the client: {:?}",
+        t0.elapsed()
+    );
+    until("stalled client dropped", || async {
+        r.rec.ws_clients() == 0
+    })
+    .await;
+
+    // Others are not affected: a new client gets the state again.
+    let mut ws = r.ws().await;
+    assert_eq!(next(&mut ws, |_| true).await["type"], "state");
+    // The stalled one finds its connection closed once it reads again.
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match tokio::time::timeout(Duration::from_secs(1), stalled.next()).await {
+            Ok(Some(Ok(_))) => {}
+            Ok(_) => break,
+            Err(_) => assert!(Instant::now() < end, "connection stays open"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn shutdown_closes_sockets_and_refuses_changes() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    let mut ws = r.ws().await;
+    next(&mut ws, |m| m["type"] == "state").await;
+    r.rec.begin_shutdown();
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut saw_close = false;
+    while Instant::now() < end {
+        match tokio::time::timeout(Duration::from_secs(1), ws.next()).await {
+            Ok(Some(Ok(WsMessage::Close(Some(f))))) => {
+                assert_eq!(u16::from(f.code), 1001);
+                saw_close = true;
+                break;
+            }
+            Ok(Some(Ok(_))) => {}
+            _ => break,
+        }
+    }
+    assert!(saw_close, "the socket is closed with 1001");
+    let (st, e) = r.post("/api/v1/inputs", json!({})).await;
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (503, Some("shutting_down"))
+    );
+    assert_eq!(
+        r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+            .await
+            .0,
+        503
+    );
+    assert_eq!(r.post("/api/v1/transport/record", json!({})).await.0, 503);
+    // Reading still works.
+    assert_eq!(r.get("/api/v1/state").await.0, 200);
+}
+
+#[tokio::test]
+async fn shutdown_closes_the_running_take() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    r.connect(&id, 1).await;
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    r.post("/api/v1/transport/record", json!({"id": "run"}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(r.rec.recording().unwrap().take_id, "run");
+    r.rec.shutdown(Duration::from_secs(5)).await;
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(r.library().join("run").join("take.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["complete"], true);
+    let wav = hound::WavReader::open(r.library().join("run").join("in-1_01.wav")).unwrap();
+    assert!(wav.len() > 10_000);
+    assert_eq!(r.rec.recording(), None);
+}

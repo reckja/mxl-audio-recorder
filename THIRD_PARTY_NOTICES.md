@@ -44,6 +44,9 @@ Transitive dependencies are listed in `Cargo.lock`.
 | serde, futures, uuid, reqwest | MIT OR Apache-2.0 | M2 |
 | tracing, tracing-subscriber | MIT | M2 |
 | tempfile (tests only) | MIT OR Apache-2.0 | M2 |
+| axum features `ws` and `json` (pulls `tokio-tungstenite` MIT, `tungstenite` MIT OR Apache-2.0, `sha1`, `base64`, `data-encoding`) | MIT, MIT OR Apache-2.0 | M3 |
+| tokio-tungstenite (tests only, WebSocket client) | MIT | M3 |
+| hound, mxl, uuid (tests of the `arec` crate only) | Apache-2.0, Apache-2.0, MIT OR Apache-2.0 | M3 |
 
 Transitive licences seen with `cargo metadata` at M2 (no GPL, no AGPL): MIT, Apache-2.0,
 Unicode-3.0, ISC, BSD-3-Clause, Zlib, CDLA-Permissive-2.0, and a few dual or triple licences.

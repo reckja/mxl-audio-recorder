@@ -1,11 +1,14 @@
 //! aRec core library (configuration, HTTP surface, recording engine).
 
+pub mod api;
 pub mod config;
+pub mod control;
 pub mod engine;
 pub mod http;
 pub mod inputs;
 pub mod nmos;
 pub mod state;
+pub mod takes;
 
 /// Version from Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

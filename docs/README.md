@@ -19,6 +19,7 @@ exists today. See [roadmap.md](roadmap.md).
 | [architecture.md](architecture.md) | Crates, audio path, writer and encoder threads, priorities, WebRTC path, NMOS, web UI (text and Mermaid diagrams) |
 | [user-guide.md](user-guide.md) | Operating the web UI: recording, takes, editing, export, monitoring, learn mode, shortcuts, language, theme |
 | [configuration.md](configuration.md) | Configuration reference (environment, JSON file, defaults), exit codes, HTTP endpoints |
+| [api.md](api.md) | REST API and WebSocket (draft, milestone 3): endpoints, objects, events, error codes |
 | [development.md](development.md) | Building, testing, repository rules, branch and pull request flow, container workflow |
 | [roadmap.md](roadmap.md) | Milestones, platform contract status, open points and `TODO_` list |
 
