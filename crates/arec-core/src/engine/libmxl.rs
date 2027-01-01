@@ -1,6 +1,6 @@
 //! libmxl access: load the library at run time, open flow readers.
 //!
-//! Patterns (loading, `open_reader`, reading `channel_data` slices) follow the MXL
+//! Patterns (loading, `open_reader`, reading `channel_data` slices, domain lookup) follow the MXL
 //! Audio Mixer's `src/mxlio/` and `src/engine/dsp.rs` (MIT, see THIRD_PARTY_NOTICES.md).
 
 use std::collections::HashMap;

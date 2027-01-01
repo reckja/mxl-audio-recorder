@@ -2,14 +2,18 @@
 
 ## Honest status
 
-- **Backend: scaffold.** Milestone 0 is the current state: workspace, configuration,
+- **Backend: scaffold plus engine core.** Milestone 0: workspace, configuration,
   `/livez`, `/readyz`, `/metrics`, graceful shutdown (exit 143), bind failure (exit 75),
-  invalid configuration (exit 78), Dockerfile, CI, example manifests. There is no audio,
-  MXL, NMOS or WebRTC code.
+  invalid configuration (exit 78), Dockerfile, CI, example manifests. Milestone 1 adds the
+  recording engine as a library module (`arec-core::engine`): reading MXL flows, one mono
+  WAV per channel, takes, meters, status. It is tested with a fake flow and, locally, with
+  real libmxl. It is **not wired** into the binary yet: no engine is created in `main`,
+  there is no HTTP or WebSocket interface and no metrics for it (milestone 3). There is
+  no NMOS or WebRTC code.
 - **UI: prototype with simulated data.** It shows and lets you try the specified
   operation in the browser. Tracks, levels, takes, monitoring, CPU and RAM, export and
   project files are simulated. It is not evidence that the backend behaves this way.
-- **Platform contract V1-V14:** 0 fulfilled, 14 gaps (V1, V6, V7, V8 and V12 partly
+- **Platform contract V1-V14:** 0 fulfilled, 14 gaps (V1, V2, V6, V7, V8 and V12 partly
   touched). "Fulfilled" requires code **and** a test covering the whole rule.
 
 The milestone numbers are those of
@@ -21,7 +25,7 @@ The milestone numbers are those of
 | # | Milestone | Content | Status |
 |---|---|---|---|
 | 0 | Scaffold | Workspace, config, `/livez`, `/readyz`, `/metrics`, SIGTERM, Docker, CI | In progress (current state) |
-| 1 | Engine core | Read MXL, recorder and writer thread, one mono file per channel, clock as sample index | Open |
+| 1 | Engine core | Read MXL, recorder and writer thread, one mono file per channel, clock as sample index | Library module done and tested; not wired into `arec` (milestone 3) |
 | 2 | NMOS | Receiver (input slot without fixed channel count, format from the connection) and sender per track, health, metrics and shutdown complete | Open |
 | 3 | API and WebSocket | Transport, meters, live peaks | Open |
 | 4 | Web UI | Connect the prototype in `web/` to the backend | Open |

@@ -1,7 +1,10 @@
 //! The boundary to the outside world: a clock and a source of flow samples.
 //!
 //! Everything in the engine that reads samples does so through [`FlowSource`]; the
-//! real implementation (libmxl) is in `mxl.rs`. Tests use a fake.
+//! real implementation (libmxl) is in `libmxl.rs`. Tests use a fake.
+//!
+//! The TAI clock and the index arithmetic are adapted from the MXL Audio Mixer
+//! (`src/timing.rs`, MIT, see THIRD_PARTY_NOTICES.md).
 
 use std::fmt;
 use std::sync::Arc;

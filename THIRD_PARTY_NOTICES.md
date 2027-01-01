@@ -1,22 +1,44 @@
 # Third-party notices
 
-aRec itself is MIT licensed. At milestone 0 the following direct dependencies are
+aRec itself is MIT licensed. The following direct dependencies of the Rust workspace are
 used (all permissive). Transitive dependencies are listed in `Cargo.lock`.
 
-| Crate | License |
-|---|---|
-| axum | MIT |
-| tokio | MIT |
-| serde_json | MIT OR Apache-2.0 |
-| tower (tests only) | MIT |
+| Crate | License | Note |
+|---|---|---|
+| axum | MIT | |
+| tokio | MIT | |
+| serde_json | MIT OR Apache-2.0 | |
+| libc | MIT OR Apache-2.0 | |
+| uuid | MIT OR Apache-2.0 | |
+| mxl (`mxl-sys` transitively) | Apache-2.0 | Official MXL Rust bindings, git revision `218ddaa0a08c12ffe75fc475ae65aa3d9eef16d7` (platform pin), feature `mxl-not-built`: libmxl itself is not linked, it is loaded at run time |
+| tower (tests only) | MIT | |
+| hound (tests only) | Apache-2.0 | reads the WAV files back |
+| tempfile (tests only) | MIT OR Apache-2.0 | |
+
+Licenses of `mxl` and `mxl-sys` (Apache-2.0) were taken from the crates' manifests in the
+pinned revision.
+
+### Code taken from the MXL Audio Mixer (MIT)
+
+Source: https://github.com/LeeO86/mxl-audio-mixer, Copyright (c) 2026 Adrian Hilber (MIT). The
+following are adapted, not copied verbatim; each file says so in its header or comments:
+
+- `crates/arec-core/src/engine/libmxl.rs`: loading libmxl at run time, opening a
+  continuous-flow reader, reading the `channel_data` slices (from `src/mxlio/mod.rs`,
+  `src/engine/dsp.rs`), domain lookup by `domain_def.json` (from `src/mxlio/domain.rs`).
+- `crates/arec-core/src/engine/source.rs`: the TAI clock and sample-index arithmetic
+  (from `src/timing.rs`).
+- `crates/arec-core/src/engine/testing.rs` and `tests/engine_mxl.rs`: the counting test
+  allocator (from `src/test_alloc.rs`) and the test flow definition (from
+  `src/bin/mxl-mixer-tone.rs`).
 
 TODO_ generate the full transitive license list automatically (for example with
 `cargo about` or `cargo deny`) before the first release.
 
-Planned but not yet included: code from the MXL Audio Mixer (MIT), if taken over for
-WebRTC listening (to be listed here when it happens), MXL (revision pinned in the Dockerfile label
-`io.dmf.mxl.revision`), NMOS implementation, WebRTC stack. Their licenses will be
-listed here when they are added. GPL-licensed code must not be added.
+Planned but not yet included: further code from the MXL Audio Mixer (for example for
+WebRTC listening; to be listed here when it happens), the NMOS implementation, the WebRTC
+stack. libmxl itself is not part of this repository (revision pinned in the Dockerfile
+label `io.dmf.mxl.revision`). Their licenses will be listed here when they are added. GPL-licensed code must not be added.
 
 ## Web UI prototype (`web/`)
 
