@@ -10,8 +10,8 @@ web port to untrusted networks, and use TLS (reverse proxy) when a token is set.
 - The UI's *track* is an **input slot**: `id` is the slot key `in-<n>` (never reused).
 - Errors: `{"error":{"code":"...","message":"..."}}`. Codes: 400 `invalid_request`, 404
   `not_found`, 409 `show_mode`, `armed`, `recording`, `already_recording`, `not_recording`,
-  `nothing_armed`, `take_exists`, `take_running`, 503 `engine_unavailable`, `shutting_down`,
-  500 `internal`. Read `code`, not `message`.
+  `nothing_armed`, `take_exists`, `take_running`, `monitor_limit`, 400 also `unsupported_format`,
+  503 `engine_unavailable`, `shutting_down`, 500 `internal`. Read `code`, not `message`.
 
 ## Authentication
 
@@ -59,6 +59,14 @@ curl -H "Authorization: Bearer $API_TOKEN" http://192.0.2.10:8210/api/v1/state
 | `POST /api/v1/transport/stop` | stops the take, answers `{take}` |
 | `GET /api/v1/takes`, `GET /api/v1/takes/{id}` | takes from `LIBRARY_DIR/<id>/take.json` |
 | `DELETE /api/v1/takes/{id}` | delete a take for good (204) |
+| `GET /api/v1/monitor` | monitoring status: `{available, mediamtx{builtin, running, restarts, lastExit}, whep, maxSessions, sessions[]}` |
+| `PUT /api/v1/monitor/{session}` | start or change the listening of a browser session: `{select:[{input, channel?}]}` (channel 1-based, none = the whole block); an empty list ends it. Answers `{session, path, whepUrl, state, error, keepaliveSeconds, selection[], downmix}` |
+| `GET /api/v1/monitor/{session}` | the same, 404 without a session |
+| `POST /api/v1/monitor/{session}/keepalive` | keeps it alive (204); without keepalive it stops after 15 s |
+| `DELETE /api/v1/monitor/{session}` | stops it (204) |
+| `POST /api/v1/whep/{path}` | WHEP offer (`application/sdp`) passed on to MediaMTX; 404 until the stream exists, 503 without MediaMTX |
+| `GET /api/v1/downmix`, `PUT`, `DELETE` | downmix preset (BS.775 by default, format of the MXL Audio Mixer); `DELETE` resets |
+| `GET /api/v1/downmix/reference` | the BS.775 reference in the preset format |
 | `GET /api/v1/ws` | WebSocket |
 
 An input:
@@ -77,6 +85,24 @@ An input:
 grey, orange, green, orange; red when `armedUnconnected` or `live.lastError` is set. `format`
 is one of `mono`, `stereo`, `3.0`, `4.0`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` (the ids of
 the prototype); it is `null` without a connection.
+
+## Monitoring (milestone 10, backend only)
+
+Listening is a path of its own (SPECIFICATION.md 8.1 and 8.1.2): a thread per browser session
+mixes the chosen channels from the engine's rings, encodes Opus (stereo, 10 ms, 128 kbit/s)
+and publishes it over RTSP to MediaMTX; the browser plays it over WHEP.
+
+1. `PUT /api/v1/monitor/s1` with `{"select":[{"input":"in-1"},{"input":"in-2","channel":3}]}`.
+   A whole block from three channels (3.0, 4.0 Quadro, 5.1, 7.1, 5.1.4, 7.1.4) is downmixed
+   to stereo after ITU-R BS.775 (centre and surrounds -3 dB, heights -6 dB, LFE left out), mono
+   and stereo stay as they are, single channels add up as a mono power sum on both ears, a soft
+   limiter acts on the listening branch only. Recording, meters and files are untouched.
+2. The browser posts its WebRTC offer to the `whepUrl` of the answer (relative to the web
+   port). 404 means the stream is not there yet (retry), 503 that MediaMTX is not reachable.
+3. `POST .../keepalive` at least every 15 s; `DELETE` ends it.
+
+Not done yet: groups (the client expands them into tracks), listening to recorded files,
+Ambisonics downmix, trickle ICE / the WHEP session resource, authentication.
 
 ## WebSocket
 

@@ -119,7 +119,7 @@ listen for dropouts. Then check the counters of the take in `take.json` and in
   warning). For the test set a token (16 to 128 characters, see
   [api.md](api.md#authentication)) and send it as `Authorization: Bearer`; `/livez`, `/readyz`
   and `/metrics` stay open, and there is no TLS, so the token is readable on the network.
-- **No editing, no export, no WebRTC monitoring** (no "Mithören"), no playback through
+- **No editing, no export, no monitoring in the UI** (the backend has the WebRTC listening path since milestone 10, see `api.md`; the UI is not connected), no playback through
   NMOS senders, no groups, clips or markers. Recordings are the mono WAV files in the
   library; copy them off the volume.
 - The API and the metric names beyond `mxl_recorder_build_info` and `mxl_recorder_mode` are

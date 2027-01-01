@@ -451,8 +451,8 @@ Spezifikation darf Abhören und Hörweg sagen.
   - Formate: mono, stereo, 3.0, 5.1, 7.1, 5.1.4, 7.1.4. (4.0 Quadro im Preset: TODO_.)
   - Verstärkung pro Eintrag von **-inf** (als Text "-inf") bis **+24 dB**.
   - API-Pfade wie bei aPlay: `GET /downmix`, `PUT /downmix`, `DELETE /downmix` (zurück auf
-    BS.775) und `GET /downmix/reference` (liefert die BS.775-Referenz). Präfix und
-    Authentisierung: TODO_ (wie bei aPlay, 12).
+    BS.775) und `GET /downmix/reference` (liefert die BS.775-Referenz). Präfix `/api/v1` (12.2,
+    8.1.2); Authentisierung: wie die übrige API (14.1).
 - **Zwei Hörarten** (Vorschlag): live die Eingänge, und aufgenommene Dateien. Dateien werden
   blockweise von der Platte gelesen, nie ganz in den Arbeitsspeicher.
 - **Pegel** kommen per WebSocket (10 Hz, dBFS pro Kanal) mit Clip-Anzeige pro Kanal.
@@ -460,12 +460,10 @@ Spezifikation darf Abhören und Hörweg sagen.
 - Das Hören startet auf Abruf mit Keepalive; ohne Keepalive stoppt es nach 15 s.
 - WHEP-Antworten 404 und 503 zeigt die Oberfläche als "Hören nicht bereit" bzw. "Mithören
   nicht bereit" (Wortlaut TODO_).
-- Einstellungsnamen wie bei Mixer und aPlay (Vorschlag, noch nicht in der Konfiguration
-  umgesetzt): `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
+- Einstellungsnamen wie bei Mixer und aPlay (Vorschlag, Milestone 10 in der Konfiguration
+  umgesetzt, Abschnitt 11): `PREVIEW_PUBLISH_URL`, `PREVIEW_PATH_PREFIX`, `PREVIEW_WHEP_URL`,
   `MEDIAMTX_API_URL`, `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_ICE_UDP_PORT`,
-  `MEDIAMTX_BIN`. Davon sind `MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
-  `MEDIAMTX_ICE_UDP_PORT` und `PREVIEW_PATH_PREFIX` bereits in der Konfiguration umgesetzt
-  (Abschnitt 11). Default-Ports des eingebauten MediaMTX: **8974/8619/8219**; sie
+  `MEDIAMTX_BIN`. Default-Ports des eingebauten MediaMTX: **8974/8619/8219**; sie
   unterscheiden sich von denen von aPlay (8964/8609/8209) und vom Mixer. Pfad-Präfix
   `stack/audio-recorder`. (Entscheidung von Jan, 31.12.2026; Hinweis: gegen die echte Port-Übersicht des Stacks prüfen, sobald vorhanden.)
 - **MXL braucht keinen Port**, nur Pfade (Domain-Verzeichnisse). Ports gibt es nur für HTTP,
@@ -476,7 +474,9 @@ Spezifikation darf Abhören und Hörweg sagen.
   - Im Stack belegte Plattformwerte des gemeinsamen MediaMTX: RTSP **8554**, WHEP **8889**,
     ICE-UDP **8189**. Die API des MediaMTX liegt **nur auf localhost** (9997).
   - Variablen: `PREVIEW_PUBLISH_URL` (RTSP-Ziel), `PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL`
-    (localhost, 9997) und `PREVIEW_PATH_PREFIX`. Beispielwerte und Defaults der drei URLs: TODO_.
+    (localhost, 9997) und `PREVIEW_PATH_PREFIX`. Beispielwerte der drei URLs: TODO_ (aus dem
+    Stack übernehmen). Defaults: keiner der drei URLs ist vorbelegt; ohne
+    `PREVIEW_PUBLISH_URL` läuft der eingebaute MediaMTX (8.1.2).
   - **Nur der Pfad-Präfix trennt die Programme** im gemeinsamen MediaMTX; der UDP-Port bleibt
     derselbe, daher ist keine neue Freigabe nötig.
   - Die **eingebauten MediaMTX-Ports** (`MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`,
@@ -506,7 +506,8 @@ Spezifikation darf Abhören und Hörweg sagen.
   echte Port-Übersicht des Stacks (welche Port-Paare wirklich frei sind).
 - Quellenangabe: Wird Code aus dem MXL Audio Mixer (MIT) übernommen, gehört er in
   THIRD_PARTY_NOTICES.md. Für die Aufnahme-Engine (Milestone 1) ist das geschehen; für den
-  Hörweg noch nicht.
+  Hörweg (Milestone 10: RTSP-Publisher, MediaMTX-Betrieb, Downmix-Preset, Mischung) ist es
+  über aPlay (MIT, derselbe Eigentümer, selbst vom Mixer abgeleitet) geschehen.
 - Prototyp: Mithören steht standardmässig auf **"noch nicht aktiv (Vorschau)"**, es kommt
   kein Ton. Die Kopfhörer-Knöpfe bleiben bedienbar. Die Testauswahl im Menü ist klar als
   "Test" beschriftet: "bereit", "Strom noch nicht da (WHEP 404)", "Server nicht erreichbar
@@ -531,6 +532,77 @@ zeigt; Cursor und Pegelanzeigen laufen dem Ton voraus. Die Kompensation lässt d
 - Prototyp: Menü "Anzeige-Verzögerung (Mithören)" mit Modus
   (Automatisch/An/Aus) und ms-Wert, simuliert.
 - Das ist **etwas anderes** als das Kanal-Delay-Konzept in 3.5, das weiter nur Vorschlag ist.
+
+#### 8.1.2 Umsetzung im Backend (Milestone 10, Stand: nur Backend)
+
+Die Oberfläche (`web/`) ist noch nicht angebunden. Umgesetzt ist der Hörweg im Backend mit den
+Entscheidungen dieses Abschnitts; was hier nicht steht, gilt wie in 8.1.
+
+- **Hörsitzung.** Jede Browser-Sitzung hat höchstens einen Hörstrom. Die Sitzungskennung wählt
+  der Client (Zeichen `a-z 0-9 -`, 1 bis 40). Höchstens **8 gleichzeitige Sitzungen**
+  (Annahme, nicht von Jan vorgegeben); eine neue Sitzung darüber: 409 `monitor_limit`.
+  Die Pfade auf MediaMTX sind `<PREVIEW_PATH_PREFIX>/<Sitzung>`.
+- **Kanalwahl** (nur Auswahl, kein Pegel, kein Panorama): eine Liste von Einträgen
+  `{input, channel?}`. `input` ist der Eingangs-Slot (`in-<n>`, die **Spur** der Oberfläche),
+  `channel` ein Kanal dieser Spur, **1-basiert** (wie die Dateinamen `_NN`, 3.6). Ein Eintrag
+  ohne `channel` wählt den **Block**. **Gruppen** kennt das Backend noch nicht (Milestone 6):
+  der Client löst eine Gruppe in ihre Spuren auf. Doppelte Einträge zählen einmal.
+- **Mischung.** Ein Block mit 1 Kanal geht auf beide Ohren, Stereo bleibt Stereo, ein Block ab
+  3 Kanälen wird mit dem **Downmix** (8.1) auf Stereo gemischt. Einzelne Kanäle (Einträge mit
+  `channel`) gehen als **Mono-Leistungssumme** (Summe geteilt durch die Wurzel der Anzahl) auf
+  beide Ohren. Mehrere Blöcke und die Kanalsumme werden addiert; danach wirkt der **weiche
+  Limiter** (ab 0,9 Vollaussteuerung biegt die Summe mit `tanh` gegen 1,0, nie darüber). Die
+  Mischung liest nur; Aufnahme, Meter und Dateien bleiben unberührt.
+- **Formate im Hörzweig.** Definiert ist der Downmix für 3.0, 4.0 (Quadro), 5.1, 7.1, 5.1.4 und
+  7.1.4 (Reihenfolge nach 2.1; die Reihenfolge der Höhenkanäle ist dort `TODO_`, **Annahme**:
+  links und rechts wechseln sich ab, also `Ltf Rtf Ltr Rtr`). Ein verbundener Block mit anderer
+  Kanalzahl (`n<N>`, Ambisonics) lässt sich nur **kanalweise** hören; ein Eintrag ohne
+  `channel` dafür ist 400 `unsupported_format`. Ein Eingang, der erst später verbunden wird,
+  ist zulässig; bis dahin (und bei unpassendem Format) kommt Stille.
+- **Downmix-Preset.** Gilt für das ganze Backend (nicht pro Sitzung), gespeichert in
+  `STATE_DIR/downmix.json` (atomar), zurück auf BS.775 mit `DELETE`. Für Mono und Stereo gibt
+  es keinen Downmix: Einträge dafür werden angenommen und gespeichert, im Hörzweig aber nicht
+  angewendet. Format: wie aPlay (Vorlage: Preset des MXL Audio Mixers), `matrices[]` mit `from`,
+  `to` (nur `stereo` wird gebraucht) und `gains_db[Ausgang][Eingang]`, `"-inf"` als Text, höchstens
+  +24 dB; auch die ganzen Mixer-Einstellungen (`presets[]`, `settings.downmix_set`) werden
+  angenommen. Das Format `4.0` (Quadro) steht nicht in der Formatliste des Presets (TODO_): dafür
+  gilt immer BS.775. Schlüssel und Aufbau sind aus dem Format von aPlay übernommen, nicht gegen
+  den Mixer geprüft (TODO_).
+- **Hörzweig.** Ein eigener Thread je Sitzung liest aus den Ringpuffern der Engine (der
+  Lese-Thread der Engine wird nicht berührt, keine Sperre und keine Allokation auf dessen Pfad),
+  mischt Blöcke zu 10 ms (480 Samples), kodiert Opus (Stereo, 10 ms, 128 kbit/s) und sendet
+  per RTSP. Er liest **etwa 20 ms hinter dem Schreibkopf** des Rings; fällt er mehr als **80 ms**
+  zurück (Annahmen, Richtwerte), springt er vor und zählt die übersprungenen 10-ms-Blöcke. Bricht
+  die RTSP-Verbindung ab oder ist MediaMTX noch nicht da, wiederholt er den Verbindungsaufbau
+  jede Sekunde, solange die Sitzung lebt; `state` ist dann `connecting` mit `error`.
+- **Keepalive.** Jedes `PUT` und `POST .../keepalive` hält die Sitzung am Leben; nach
+  **15 s** ohne Lebenszeichen stoppt der Strom (8.1).
+- **WHEP.** `POST /api/v1/whep/<Pfad>` (Body `application/sdp`, höchstens 64 KiB) wird an den
+  WHEP-Teil des MediaMTX weitergereicht (`PREVIEW_WHEP_URL`, ohne den Wert beim eingebauten
+  MediaMTX `http://127.0.0.1:<MEDIAMTX_WHEP_PORT>`); Status, `Content-Type` und Body kommen
+  zurück (201 mit der SDP-Antwort, 404 solange der Strom fehlt). 503, wenn MediaMTX nicht
+  erreichbar ist oder (geteilter MediaMTX ohne `PREVIEW_WHEP_URL`) keine WHEP-Adresse bekannt
+  ist. Erlaubt sind nur Pfade unter `PREVIEW_PATH_PREFIX` (sonst 404). Der `Location`-Header
+  (Sitzungsressource für `PATCH`/`DELETE`) wird nicht weitergereicht; der Browser schliesst die
+  Verbindung über die Peer-Connection (TODO_: Sitzungsressource durchreichen). Die Antwort des
+  `PUT` nennt die Adresse relativ zum Web-Port: `whepUrl` = `/api/v1/whep/<Pfad>`.
+- **Eingebauter MediaMTX** (ohne `PREVIEW_PUBLISH_URL`): ein Kindprozess (`MEDIAMTX_BIN`), den
+  der Recorder mit einer erzeugten Konfiguration `STATE_DIR/mediamtx.yml` startet: RTSP nur auf
+  `127.0.0.1:<MEDIAMTX_RTSP_PORT>`, WHEP auf `127.0.0.1:<MEDIAMTX_WHEP_PORT>` (erreichbar nur über
+  den Proxy oben), ICE-UDP auf `<MEDIAMTX_ICE_UDP_PORT>`, ICE-Adresse `NMOS_HOST_ADDRESS`
+  (sofern gesetzt), API, Metriken, HLS, SRT, RTMP und MoQ aus (es bleiben genau RTSP, WHEP und der ICE-Port), Veröffentlichen nur von Loopback und nur unter dem
+  Präfix. Endet der Kindprozess, startet ihn der Recorder nach 1 s, dann 2, 4 bis 30 s neu
+  (zurück auf 1 s nach einer Minute Laufzeit). Beim Beenden (V8) wird er gestoppt. Sind die
+  Ports belegt, endet der Start mit Exit 75. Ist `MEDIAMTX_BIN` nicht ausführbar, startet der
+  Recorder trotzdem (Warnung, `mediamtx.running` false, Hören nicht bereit).
+- **API** (Präfix `/api/v1`, wie 12.2): `GET /monitor`, `PUT|GET|DELETE /monitor/{session}`,
+  `POST /monitor/{session}/keepalive`, `POST /whep/{pfad}`, `GET|PUT|DELETE /downmix`,
+  `GET /downmix/reference` (Einzelheiten in 12.2). Die Authentisierung gilt später wie für die
+  übrige API (12.4, TODO_).
+- **Nicht umgesetzt:** Hören aufgenommener Dateien (zweite Hörart, Abschnitt 8.1), die
+  Anzeige-Verzögerung (8.1.1, Oberfläche), Ambisonics-Downmix (TODO_), Sitzungsressource und
+  Trickle-ICE per `PATCH`, Pfadverwaltung über `MEDIAMTX_API_URL` (die Einstellung wird gelesen
+  und geprüft, sonst nicht verwendet), automatische Latenzmessung.
 
 ### 8.2 Pegelanzeigen
 
@@ -607,6 +679,10 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | NMOS_PORT | 3362 (Entscheidung von Jan, 31.12.2026). Ein NMOS-WebSocket auf `NMOS_PORT`+1 = 3363 war vorgesehen; `mxl-nmos` v0.1.2 bietet keinen, Stand Milestone 2 ist er nicht umgesetzt (`TODO_`: nötig?) |
 | MEDIAMTX_RTSP_PORT, MEDIAMTX_WHEP_PORT, MEDIAMTX_ICE_UDP_PORT | 8974, 8619, 8219 (nur eingebauter MediaMTX; Entscheidung von Jan, 31.12.2026) |
 | PREVIEW_PATH_PREFIX | stack/audio-recorder (Entscheidung von Jan, 31.12.2026) |
+| PREVIEW_PUBLISH_URL | nicht gesetzt (Vorschlag, Milestone 10): RTSP-Ziel des **geteilten** MediaMTX, `rtsp://<Adresse>:<Port>` ohne Pfad und ohne Zugangsdaten (ein `@` ist Exit 78). Nicht gesetzt: eingebauter MediaMTX (8.1.2) |
+| PREVIEW_WHEP_URL | nicht gesetzt (Vorschlag, Milestone 10): WHEP-Basis des MediaMTX, `http://` oder `https://`, für den Proxy `POST /api/v1/whep/<Pfad>`. Nicht gesetzt: beim eingebauten MediaMTX `http://127.0.0.1:<MEDIAMTX_WHEP_PORT>`, beim geteilten keine (WHEP 503) |
+| MEDIAMTX_API_URL | nicht gesetzt (Vorschlag): API des MediaMTX (`http://` oder `https://`); Milestone 10 liest und prüft sie nur |
+| MEDIAMTX_BIN | `mediamtx` (Vorschlag, Milestone 10): Programm des eingebauten MediaMTX, gesucht im `PATH` oder als Pfad |
 | NMOS_SEED, NMOS_LABEL | nicht gesetzt |
 | NMOS_TAGS | {} (JSON-Objekt: String auf Array von Strings) |
 | NMOS_HOST_ADDRESS | nicht gesetzt (Standard: erste IPv4 ausser Loopback; nur IPv4-Literal, nicht `0.0.0.0`, nicht Loopback, sonst Exit 78) |
@@ -624,9 +700,8 @@ Unbekannte Schlüssel in der Datei werden abgelehnt.
 | WIDGET_FRAME_ANCESTORS | 'self' |
 | WEB_ROOT | nicht gesetzt (Vorschlag, 12.6): Verzeichnis der gebauten Web-Oberfläche (`index.html` und Dateien); im Container-Image `/app/web`. Leer oder nicht gesetzt: keine Auslieferung der Oberfläche. Ein Verzeichnis ohne `index.html` (oder das nicht existiert) ist kein Fehler (Warnung beim Start) |
 
-Die übrigen WebRTC-Einstellungen (`PREVIEW_PUBLISH_URL`, `PREVIEW_WHEP_URL`,
-`MEDIAMTX_API_URL`, `MEDIAMTX_BIN`, Abschnitt 8.1) sind Vorschlag und stehen noch nicht in
-dieser Tabelle (Standardwerte TODO_).
+Die WebRTC-Einstellungen sind Vorschlag (8.1); die Standardwerte der drei URLs sind bewusst
+leer (Beispielwerte des Stacks: TODO_).
 
 Einstellungen für Ringaufnahme, Take-Automatik, Tastaturkürzel, Zeilenhöhe, Lern-Zuordnungen,
 Sprache, Farbschema, Breite von Spurliste und Seitenpanel, Anzeige-Verzögerung sind
@@ -674,6 +749,10 @@ Exit-Code 143.
   | `mxl_recorder_overrun_frames_total{input}` | counter | Frames, die der Schreib-Thread zu spät abholte (Annahme A8) |
   | `mxl_recorder_errors_total{input,cause}` | counter | Fehler pro Ursache, `cause` = `read` oder `write` |
   | `mxl_recorder_websocket_clients` | gauge | verbundene WebSocket-Clients |
+| `mxl_recorder_monitor_sessions` | gauge | laufende Hörsitzungen (Mithören, 8.1.2) |
+| `mxl_recorder_monitor_dropped_frames_total` | counter | 10-ms-Blöcke, die der Hörzweig übersprungen hat, weil er zurückfiel (8.1.2) |
+| `mxl_recorder_mediamtx_running` | gauge | 1, solange der eingebaute MediaMTX läuft (nur mit eingebautem MediaMTX) |
+| `mxl_recorder_mediamtx_restarts_total` | counter | Neustarts des eingebauten MediaMTX (nur mit eingebautem MediaMTX) |
 
   Die Zähler pro Eingang beginnen bei 0, wenn der Eingang neu verbunden wird (sie gehören zur
   Engine-Verbindung); Prometheus behandelt das als Zähler-Reset. Weitere Namen (Ringaufnahme,
@@ -718,6 +797,16 @@ Allgemein:
 | `GET /api/v1/takes` | `{takes:[take]}`, aus `LIBRARY_DIR/<id>/take.json`, älteste zuerst (nach `createdUnix`, dann `id`); unlesbare Verzeichnisse werden übersprungen |
 | `GET /api/v1/takes/{id}` | ein `take`, 404 |
 | `DELETE /api/v1/takes/{id}` | löscht den Take endgültig (5.2; Bestätigung ist Sache der Oberfläche); 204. 409 `take_running` für den laufenden Take. Nur Verzeichnisse mit `take.json` werden gelöscht |
+| `GET /api/v1/monitor` | Mithören, Stand (8.1.2): `{available, mediamtx{builtin, running, restarts, lastExit}, whep, maxSessions, sessions:[{session, state}]}`. `available` ist true, wenn ein Hörstrom veröffentlicht werden kann (eingebaut: Kindprozess läuft; geteilt: `PREVIEW_PUBLISH_URL` gesetzt); `whep` ist true, wenn eine WHEP-Adresse bekannt ist |
+| `PUT /api/v1/monitor/{session}` | startet oder ändert das Mithören der Sitzung; Body `{select:[{input, channel?}]}` (8.1.2). Eine leere Liste beendet die Sitzung (Antwort `{session, state:"stopped"}`). Antwort: `{session, path, whepUrl, state, error, keepaliveSeconds, selection[], downmix}` mit `selection[]` = `{input, channel, connected, channels, format, mode}` (`mode`: `mono`, `stereo`, `downmix` oder `channel`) und `downmix` = true, wenn ein Eintrag heruntergemischt wird. 400 `invalid_request` (Sitzungskennung, Body, `channel` ausserhalb des Blocks) und 400 `unsupported_format`, 404 `not_found` (unbekannter Eingang), 409 `monitor_limit`, 503 `shutting_down` |
+| `GET /api/v1/monitor/{session}` | wie die Antwort des `PUT`, 404 ohne laufende Sitzung. `state`: `connecting` (noch nicht veröffentlicht), `playing`, `stopped` |
+| `POST /api/v1/monitor/{session}/keepalive` | hält die Sitzung am Leben; 204, 404 ohne Sitzung |
+| `DELETE /api/v1/monitor/{session}` | beendet die Sitzung; 204, 404 ohne Sitzung |
+| `POST /api/v1/whep/{pfad}` | WHEP-Angebot (`application/sdp`) an MediaMTX (8.1.2). 400 bei unsauberem Pfad oder über 64 KiB, 404 (Strom fehlt oder Pfad ausserhalb des Präfixes), 503 ohne MediaMTX |
+| `GET /api/v1/downmix` | das gespeicherte Preset (Standard: BS.775) im Format von 8.1 |
+| `PUT /api/v1/downmix` | setzt das Preset (Format von 8.1; 400 bei Fehlern); Antwort: das gespeicherte Preset |
+| `DELETE /api/v1/downmix` | zurück auf BS.775; Antwort: das Preset |
+| `GET /api/v1/downmix/reference` | die Referenz BS.775 im Format des Presets |
 | `GET /api/v1/ws` | WebSocket (12.3) |
 
 **`input`**:
@@ -788,8 +877,9 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 - Authentisierung über `API_TOKEN`: Vorschlag in 14.1. Offen bleiben CORS (nicht nötig, solange die
   Oberfläche vom selben Port kommt, 12.6), Begrenzung der Clients, Ratenbegrenzung
   fehlgeschlagener Versuche, mehrere Tokens und Rollen.
-- Gruppen, Clips, Marker, Edit-Liste, Export, Formatwahl für nicht verbundene Slots, Mithören
-  (`/downmix`, WHEP) und Timecode: spätere Milestones.
+- Gruppen, Clips, Marker, Edit-Liste, Export, Formatwahl für nicht verbundene Slots und
+  Timecode: spätere Milestones. Das Mithören (`/monitor`, `/downmix`, WHEP) ist in Milestone 10
+  im Backend umgesetzt (8.1.2).
 - Einbettung als Widget nur gemäss `WIDGET_FRAME_ANCESTORS`.
 
 ### 12.5 Persistenz (Milestone 3)
@@ -799,7 +889,10 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 - `STATE_DIR/connections.json`: die aktiven IS-05-Verbindungen. Nach dem Neustart stellt der
   Dienst zuerst den Scharf-Zustand her und dann über `restore` (ohne Sperrprüfung, 3.6) die
   Verbindungen.
-- Modus, Aufnahme und Meter sind nicht persistent. Ein laufender Take wird beim Beenden
+- `STATE_DIR/downmix.json`: das Downmix-Preset (8.1.2); fehlt die Datei oder ist sie nicht
+  lesbar, gilt BS.775. `STATE_DIR/mediamtx.yml`: die erzeugte Konfiguration des eingebauten
+  MediaMTX (wird bei jedem Start neu geschrieben).
+- Modus, Aufnahme, Meter und Hörsitzungen sind nicht persistent. Ein laufender Take wird beim Beenden
   abgeschlossen (V8) und nach dem Neustart nicht fortgesetzt.
 
 ### 12.6 Auslieferung der Web-Oberfläche (Vorschlag)

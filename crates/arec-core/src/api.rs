@@ -61,6 +61,20 @@ pub fn router(recorder: Arc<Recorder>, token: Option<Secret>) -> Router {
         .route("/transport/stop", post(stop))
         .route("/takes", get(list_takes))
         .route("/takes/{id}", get(get_take).delete(delete_take))
+        .route("/monitor", get(get_monitor))
+        .route(
+            "/monitor/{session}",
+            get(get_monitor_session)
+                .put(put_monitor_session)
+                .delete(delete_monitor_session),
+        )
+        .route("/monitor/{session}/keepalive", post(monitor_keepalive))
+        .route("/whep/{*path}", post(whep))
+        .route(
+            "/downmix",
+            get(get_downmix).put(put_downmix).delete(delete_downmix),
+        )
+        .route("/downmix/reference", get(get_downmix_reference))
         .route("/ws", get(ws))
         .fallback(|| async { ApiError::not_found("there is no such endpoint") })
         .with_state(recorder);
@@ -226,6 +240,96 @@ async fn get_take(
 async fn delete_take(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {
     r.delete_take(&id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---- monitoring (8.1.2) ---------------------------------------------------------------
+
+async fn get_monitor(State(r): Rec) -> Json<crate::monitor::MonitorStatus> {
+    Json(r.monitor_status())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MonitorBody {
+    #[serde(default)]
+    select: Vec<crate::monitor::session::Selection>,
+}
+
+async fn put_monitor_session(
+    State(r): Rec,
+    Path(session): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<Value>> {
+    let b: MonitorBody = body(&bytes)?;
+    Ok(Json(match r.monitor_put(&session, b.select)? {
+        Some(info) => serde_json::to_value(info).unwrap_or(Value::Null),
+        None => json!({"session": session, "state": "stopped"}),
+    }))
+}
+
+async fn get_monitor_session(
+    State(r): Rec,
+    Path(session): Path<String>,
+) -> ApiResult<Json<crate::monitor::SessionInfo>> {
+    Ok(Json(r.monitor_get(&session)?))
+}
+
+async fn monitor_keepalive(State(r): Rec, Path(session): Path<String>) -> ApiResult<StatusCode> {
+    r.monitor_keepalive(&session)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_monitor_session(
+    State(r): Rec,
+    Path(session): Path<String>,
+) -> ApiResult<StatusCode> {
+    r.monitor_delete(&session)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// WHEP through the web port (8.1.2): the offer goes on to MediaMTX, status and answer come
+/// back. The browser needs no second port.
+async fn whep(
+    State(r): Rec,
+    Path(path): Path<String>,
+    headers: axum::http::HeaderMap,
+    bytes: Bytes,
+) -> ApiResult<Response> {
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/sdp")
+        .to_string();
+    let (status, ctype, out) = r.whep(&path, &content_type, bytes.to_vec()).await?;
+    let mut reply =
+        Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
+    if let Some(c) = ctype {
+        reply = reply.header(axum::http::header::CONTENT_TYPE, c);
+    }
+    reply
+        .body(axum::body::Body::from(out))
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
+async fn get_downmix(State(r): Rec) -> Json<Value> {
+    Json(serde_json::to_value(r.downmix()).unwrap_or(Value::Null))
+}
+
+async fn put_downmix(State(r): Rec, bytes: Bytes) -> ApiResult<Json<Value>> {
+    let v: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::invalid(format!("invalid body: {e}")))?;
+    let d = r.set_downmix(v)?;
+    Ok(Json(serde_json::to_value(d).unwrap_or(Value::Null)))
+}
+
+async fn delete_downmix(State(r): Rec) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        serde_json::to_value(r.reset_downmix()?).unwrap_or(Value::Null),
+    ))
+}
+
+async fn get_downmix_reference() -> Json<Value> {
+    Json(serde_json::to_value(crate::monitor::downmix::defaults()).unwrap_or(Value::Null))
 }
 
 // ---- WebSocket ------------------------------------------------------------------------
