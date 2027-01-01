@@ -5,6 +5,35 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Added (milestone 10: monitoring over WebRTC, backend only, no `web/`)
+- Listening path (SPECIFICATION.md 8.1, new section 8.1.2): a thread per browser session reads
+  the engine's rings (`Engine::tap`; the real-time reader threads are untouched), mixes 10 ms
+  blocks, encodes Opus (stereo, 10 ms, 128 kbit/s) and publishes over RTSP to MediaMTX. Channel
+  selection per input (block or single 1-based channel), downmix from three channels after
+  ITU-R BS.775 (centre and surrounds -3 dB, heights -6 dB, LFE left out), single channels as a
+  mono power sum, soft limiter on the listening branch only. Retries the RTSP connection every
+  second; stops 15 s after the last keepalive; at most 8 sessions.
+- API: `GET /api/v1/monitor`, `PUT|GET|DELETE /api/v1/monitor/{session}`,
+  `POST /api/v1/monitor/{session}/keepalive`, `POST /api/v1/whep/{path}` (WHEP passed on to
+  MediaMTX, 404 until the stream exists, 503 without MediaMTX), `GET|PUT|DELETE /api/v1/downmix`,
+  `GET /api/v1/downmix/reference` (preset in the format of the MXL Audio Mixer, saved in
+  `STATE_DIR/downmix.json`). New error codes `monitor_limit` (409) and `unsupported_format` (400).
+- Built-in MediaMTX as a supervised child process (restart with 1 s to 30 s backoff, stopped at
+  shutdown, exit 75 on a taken port, only RTSP and WHEP on loopback and the ICE UDP port are
+  opened; configuration `STATE_DIR/mediamtx.yml`). Without the program the recorder still starts
+  (`available: false`). The container image contains MediaMTX v1.20.1 (checksum pinned).
+- Settings `PREVIEW_PUBLISH_URL`, `PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL` (read only) and
+  `MEDIAMTX_BIN`; `PREVIEW_PATH_PREFIX` is now validated (exit 78). Without
+  `PREVIEW_PUBLISH_URL` the built-in MediaMTX is used, with it the shared one of the stack.
+- Metrics (names are a proposal): `mxl_recorder_monitor_sessions`,
+  `mxl_recorder_monitor_dropped_frames_total`, and with the built-in MediaMTX
+  `mxl_recorder_mediamtx_running` and `mxl_recorder_mediamtx_restarts_total`.
+- Dependencies: `opus` 0.4 (MIT OR Apache-2.0; libopus BSD-3-Clause, built from source by
+  `opusic-sys`, needs `cmake` in the build image), tokio feature `process`. Code adapted from aPlay
+  (MIT) is listed in THIRD_PARTY_NOTICES.md.
+- Not included: UI connection, groups, listening to recorded files, Ambisonics downmix,
+  WHEP session resource (`PATCH`/`DELETE`), `MEDIAMTX_API_URL` use, authentication.
+
 ## [0.1.0] - 2027-01-01
 
 First release for a test on the MXL platform. Contents: NMOS receivers per input (1 to 64

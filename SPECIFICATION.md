@@ -590,7 +590,7 @@ Entscheidungen dieses Abschnitts; was hier nicht steht, gilt wie in 8.1.
   der Recorder mit einer erzeugten Konfiguration `STATE_DIR/mediamtx.yml` startet: RTSP nur auf
   `127.0.0.1:<MEDIAMTX_RTSP_PORT>`, WHEP auf `127.0.0.1:<MEDIAMTX_WHEP_PORT>` (erreichbar nur über
   den Proxy oben), ICE-UDP auf `<MEDIAMTX_ICE_UDP_PORT>`, ICE-Adresse `NMOS_HOST_ADDRESS`
-  (sofern gesetzt), API, HLS, SRT, RTMP aus, Veröffentlichen nur von Loopback und nur unter dem
+  (sofern gesetzt), API, Metriken, HLS, SRT, RTMP und MoQ aus (es bleiben genau RTSP, WHEP und der ICE-Port), Veröffentlichen nur von Loopback und nur unter dem
   Präfix. Endet der Kindprozess, startet ihn der Recorder nach 1 s, dann 2, 4 bis 30 s neu
   (zurück auf 1 s nach einer Minute Laufzeit). Beim Beenden (V8) wird er gestoppt. Sind die
   Ports belegt, endet der Start mit Exit 75. Ist `MEDIAMTX_BIN` nicht ausführbar, startet der

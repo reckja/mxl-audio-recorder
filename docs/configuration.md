@@ -45,14 +45,18 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 
 | Setting | Default | Validation | Effect today |
 |---|---|---|---|
-| `STATE_DIR` | `/config` | text, must be writable (else exit 78) | Holds `inputs.json` (input slots), `connections.json` (active IS-05 connections), `node-id` (NMOS node ID when no seed is set). Will hold more state later |
+| `STATE_DIR` | `/config` | text, must be writable (else exit 78) | Holds `inputs.json` (input slots), `connections.json` (active IS-05 connections), `node-id` (NMOS node ID when no seed is set), `downmix.json` (monitoring downmix preset, absent = BS.775) and `mediamtx.yml` (generated configuration of the built-in MediaMTX). Will hold more state later |
 | `LIBRARY_DIR` | `/data/library` | text | Holds the recordings: `<take-id>/take.json` and one WAV per channel. Created if missing; must be writable, else `/readyz` is 503 |
 | `WEB_PORT` | `8210` (decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available) | integer 1 to 65535 | Port of the HTTP server (binds `0.0.0.0`) |
 | `NMOS_PORT` | `3362` | integer 1 to 65535 | Port of the NMOS Node and Connection API (binds `0.0.0.0`; bind failure exit 75). An NMOS WebSocket on `NMOS_PORT` + 1 (3363) is not provided: `mxl-nmos` has none (`TODO_`) |
-| `MEDIAMTX_RTSP_PORT` | `8974` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
-| `MEDIAMTX_WHEP_PORT` | `8619` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
-| `MEDIAMTX_ICE_UDP_PORT` | `8219` | integer 1 to 65535 | Parsed only. Built-in MediaMTX, stand-alone operation only |
-| `PREVIEW_PATH_PREFIX` | `stack/audio-recorder` | text | Parsed only. Path prefix on MediaMTX; the only thing that separates programs on a shared MediaMTX |
+| `MEDIAMTX_RTSP_PORT` | `8974` | integer 1 to 65535 | Built-in MediaMTX only (no `PREVIEW_PUBLISH_URL`): RTSP, bound to `127.0.0.1`. A taken port exits 75 (only when the program exists) |
+| `MEDIAMTX_WHEP_PORT` | `8619` | integer 1 to 65535 | Built-in MediaMTX only: WHEP, bound to `127.0.0.1`, reached through `POST /api/v1/whep/<path>` |
+| `MEDIAMTX_ICE_UDP_PORT` | `8219` | integer 1 to 65535 | Built-in MediaMTX only: UDP port of WebRTC audio. The browser must reach it directly |
+| `PREVIEW_PATH_PREFIX` | `stack/audio-recorder` | `a-z 0-9 - . _` and `/` between non-empty parts (else exit 78); leading and trailing `/` dropped | Path prefix on MediaMTX (`<prefix>/<session>`); the only thing that separates programs on a shared MediaMTX |
+| `PREVIEW_PUBLISH_URL` | not set (proposal) | `rtsp://host[:port]`, no credentials, no path (else exit 78) | RTSP base of the **shared** MediaMTX. Not set: the recorder runs its own MediaMTX |
+| `PREVIEW_WHEP_URL` | not set (proposal) | `http://` or `https://` URL, no credentials (else exit 78) | WHEP base of the MediaMTX for the WHEP proxy. Not set: built-in `http://127.0.0.1:<MEDIAMTX_WHEP_PORT>`; with a shared MediaMTX WHEP answers 503 |
+| `MEDIAMTX_API_URL` | not set (proposal) | `http://` or `https://` URL | Parsed only (no path management yet) |
+| `MEDIAMTX_BIN` | `mediamtx` (proposal) | text, a path or a name in `PATH` | Program of the built-in MediaMTX. If it is not found the recorder still starts (warning; `GET /api/v1/monitor` says `available: false`) |
 | `NMOS_SEED` | not set | text | Derives all NMOS IDs deterministically (UUIDv5). Without it the node ID is kept in `STATE_DIR/node-id` |
 | `NMOS_LABEL` | not set (`aRec`, `TODO_` final name) | text | Node label and prefix of the device and receiver labels (`<NMOS_LABEL> Eingang N`). Takes effect at start |
 | `NMOS_TAGS` | `{}` | JSON object, string to array of strings | Tags on the node and the device |
@@ -76,11 +80,14 @@ after restart" is missing in the specification (contract rule V1) and is `TODO_`
 
 ### WebRTC settings
 
-`MEDIAMTX_RTSP_PORT`, `MEDIAMTX_WHEP_PORT`, `MEDIAMTX_ICE_UDP_PORT` and
-`PREVIEW_PATH_PREFIX` are in the settings table above (defaults: decision by Jan, 31 Dec 2026; check against the real port overview of the stack once available).
-`PREVIEW_PUBLISH_URL`, `PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL` and `MEDIAMTX_BIN` are still a
-proposal in specification section 8.1: they are **not** accepted by the code (a JSON file
-that contains them is rejected as unknown) and their defaults are `TODO_`.
+The defaults of the ports and of `PREVIEW_PATH_PREFIX` are a decision by Jan (31 Dec 2026); check
+them against the real port overview of the stack once available. `PREVIEW_PUBLISH_URL`,
+`PREVIEW_WHEP_URL`, `MEDIAMTX_API_URL` and `MEDIAMTX_BIN` are a proposal in specification
+section 8.1 (milestone 10). None of the three URLs has a default; examples for the stack are
+`TODO_`. Without `PREVIEW_PUBLISH_URL` the recorder starts its own MediaMTX as a child process
+(configuration `STATE_DIR/mediamtx.yml`, restarted with a 1 s to 30 s backoff, stopped at
+shutdown). The WHEP client of the recorder does not use `HTTP_PROXY`: MediaMTX is an internal
+service.
 
 **Operation on the platform.** The recorder takes the same route as aPlay: same variables,
 the shared MediaMTX of the stack, only its own path prefix.
@@ -168,7 +175,8 @@ Metrics (the names beyond the first two are a proposal, specification 12.1): `mx
 (label `version`), `mxl_recorder_mode` (label `mode`, 1 marks the active mode; switch it with
 `PUT /api/v1/mode`), `mxl_recorder_realtime`, `_engine_available`, `_nmos_registered`, `_recording`,
 `_takes_total`, `_inputs`, `_inputs_armed`, `_connected_channels`, `_write_buffer_fill`,
-`_free_bytes`, `_websocket_clients`, and per input (label `input`) `_gap_events_total`,
+`_free_bytes`, `_websocket_clients`, `_monitor_sessions`, `_monitor_dropped_frames_total`, with the built-in
+MediaMTX `_mediamtx_running` and `_mediamtx_restarts_total`, and per input (label `input`) `_gap_events_total`,
 `_gap_frames_total`, `_overrun_frames_total`, `_errors_total` (label `cause`: `read`, `write`).
 Metrics for the ring recording, CPU and RAM are `TODO_`.
 

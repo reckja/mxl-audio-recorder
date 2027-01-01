@@ -37,7 +37,7 @@ The milestone numbers are those of
 | 7 | Cut and selection | Non-destructive editing, selection model, levels group/block/channel, moving to other tracks, cut cursor in edit mode, range with gain and fade handles, loop | Open |
 | 8 | Undo and shortcuts | Undo and redo (editing only), freely assignable shortcuts with learn mode | Open |
 | 9 | Timeline and timecode | LTC receiver | Open |
-| 10 | WebRTC | Monitoring (Opus, MediaMTX, WHEP), monitor mix per session, downmix from 3.0 (BS.775) with preset format and `/downmix` API, soft limiter, display delay | Open |
+| 10 | WebRTC | Monitoring (Opus, MediaMTX, WHEP), monitor mix per session, downmix from 3.0 (BS.775) with preset format and `/downmix` API, soft limiter, display delay | Backend implemented (no UI, no display delay, no listening to recorded files) |
 | 11 | Export and project | BWF and RF64 multichannel, project as JSON plus audio ZIP, export dialog, export during recording (edit mode, throttled), ambisonics name in iXML | Open |
 | 12 | Ring recording | Segments, time and storage limit, protection of good takes, display | Open |
 | 13 | Modes | Edit and show mode with locks; pass-through per track operable in show mode | Open |
@@ -67,7 +67,7 @@ Status from the implementation plan (milestone 0 and the receiver half of milest
 | V5 | IP addresses only | `NMOS_HOST_ADDRESS` checked (IPv4 literal, exit 78), announced address tested. Default address (first non-loopback IPv4) not tested here |
 | V6 | Ports | `WEB_PORT`, `NMOS_PORT` served, port validation, bind failure exit 75 for both. Missing: NMOS WebSocket on +1 (not in `mxl-nmos`), listening ports |
 | V7 | Health and metrics | Routes, `build_info`, `mode`. `/readyz` waits for the registry (no flows yet); writer, buffer, memory and error metrics missing |
-| V8 | Clean shutdown | SIGTERM, drain with timeout, exit 143, NMOS deregistration (Node last). Recording, MXL and MediaMTX parts do not exist |
+| V8 | Clean shutdown | SIGTERM, drain with timeout, exit 143, NMOS deregistration (Node last). Recording and the MediaMTX child process exist; the MXL writer does not |
 | V9 | IS-05 | Receiver side (staged PATCH, `master_enable`, refusals, Query API for names). Missing: senders |
 | V10 | Export and import | Nothing in the backend |
 | V11 | State and media separate | Directories as settings and volumes only |

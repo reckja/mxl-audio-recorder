@@ -84,6 +84,8 @@ fn run() -> Result<i32, AppError> {
         nmos_node.node().start_registration();
         let retry_task = nmos::spawn_pending_retry(nmos_node.inputs().clone());
         recorder.start_background();
+        // The built-in MediaMTX (without PREVIEW_PUBLISH_URL); taken ports exit with 75.
+        recorder.start_mediamtx()?;
         let readiness = recorder.spawn_readiness();
         // The UI router has only a fallback, so it is merged last (probes and API win).
         let web_root = settings.web_root.as_deref().and_then(|dir| {

@@ -9,6 +9,9 @@ services:
     ports:
       - "8210:8210" # WEB_PORT: UI, API
       - "3362:3362" # NMOS_PORT: NMOS Node and Connection API
+      # MEDIAMTX_ICE_UDP_PORT of the built-in MediaMTX (monitoring, WebRTC audio). The browser
+      # must reach it directly; the address in NMOS_HOST_ADDRESS is announced for ICE.
+      - "8219:8219/udp"
     environment:
       WEB_PORT: "8210"
       NMOS_PORT: "3362"
@@ -24,6 +27,11 @@ services:
       NMOS_REGISTRY_PORT: "TODO_REGISTRATION_API_PORT"
       # "off" or 1 to 49; needs cap_add SYS_NICE below. Check mxl_recorder_realtime.
       RECORDER_RT_PRIORITY: "off"
+      # Monitoring: without PREVIEW_PUBLISH_URL the image runs its own MediaMTX (ports 8974,
+      # 8619 on 127.0.0.1 and UDP 8219). For a shared MediaMTX of the stack set the RTSP and
+      # WHEP addresses (TODO_ values of the stack; platform ports 8554 and 8889):
+      # PREVIEW_PUBLISH_URL: "rtsp://192.0.2.30:8554"
+      # PREVIEW_WHEP_URL: "http://192.0.2.30:8889"
       # API_TOKEN is not checked yet (the API is open); never put a real token here.
     volumes:
       - arec-config:/config

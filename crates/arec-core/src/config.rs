@@ -17,6 +17,10 @@ pub const KEYS: &[&str] = &[
     "MEDIAMTX_WHEP_PORT",
     "MEDIAMTX_ICE_UDP_PORT",
     "PREVIEW_PATH_PREFIX",
+    "PREVIEW_PUBLISH_URL",
+    "PREVIEW_WHEP_URL",
+    "MEDIAMTX_API_URL",
+    "MEDIAMTX_BIN",
     "NMOS_SEED",
     "NMOS_LABEL",
     "NMOS_TAGS",
@@ -51,6 +55,8 @@ pub const DEFAULT_MEDIAMTX_WHEP_PORT: u16 = 8619;
 pub const DEFAULT_MEDIAMTX_ICE_UDP_PORT: u16 = 8219;
 /// Path prefix on MediaMTX for the monitoring streams.
 pub const DEFAULT_PREVIEW_PATH_PREFIX: &str = "stack/audio-recorder";
+/// Program of the built-in MediaMTX (looked up in `PATH`).
+pub const DEFAULT_MEDIAMTX_BIN: &str = "mediamtx";
 /// Highest allowed SCHED_FIFO priority for the recorder thread.
 pub const MAX_RT_PRIORITY: u8 = 49;
 
@@ -121,6 +127,14 @@ pub struct Settings {
     pub mediamtx_whep_port: u16,
     pub mediamtx_ice_udp_port: u16,
     pub preview_path_prefix: String,
+    /// RTSP base of the shared MediaMTX (`PREVIEW_PUBLISH_URL`); `None` = built-in MediaMTX.
+    pub preview_publish_url: Option<String>,
+    /// WHEP base of the MediaMTX (`PREVIEW_WHEP_URL`).
+    pub preview_whep_url: Option<String>,
+    /// API of the MediaMTX (`MEDIAMTX_API_URL`); read and checked only.
+    pub mediamtx_api_url: Option<String>,
+    /// Program of the built-in MediaMTX (`MEDIAMTX_BIN`).
+    pub mediamtx_bin: String,
     pub nmos_seed: Option<String>,
     pub nmos_label: Option<String>,
     pub nmos_tags: serde_json::Map<String, serde_json::Value>,
@@ -195,8 +209,12 @@ impl Settings {
                 .unwrap_or(DEFAULT_MEDIAMTX_WHEP_PORT),
             mediamtx_ice_udp_port: port(&get, "MEDIAMTX_ICE_UDP_PORT")?
                 .unwrap_or(DEFAULT_MEDIAMTX_ICE_UDP_PORT),
-            preview_path_prefix: text(&get, "PREVIEW_PATH_PREFIX")?
-                .unwrap_or_else(|| DEFAULT_PREVIEW_PATH_PREFIX.into()),
+            preview_path_prefix: path_prefix(&get)?,
+            preview_publish_url: url(&get, "PREVIEW_PUBLISH_URL", &["rtsp://"])?,
+            preview_whep_url: url(&get, "PREVIEW_WHEP_URL", &["http://", "https://"])?,
+            mediamtx_api_url: url(&get, "MEDIAMTX_API_URL", &["http://", "https://"])?,
+            mediamtx_bin: text(&get, "MEDIAMTX_BIN")?
+                .unwrap_or_else(|| DEFAULT_MEDIAMTX_BIN.into()),
             nmos_seed: text(&get, "NMOS_SEED")?,
             nmos_label: text(&get, "NMOS_LABEL")?,
             nmos_tags,
@@ -285,6 +303,50 @@ fn port(get: Getter, key: &str) -> Result<Option<u16>, ConfigError> {
             )),
         },
     }
+}
+
+/// `PREVIEW_PATH_PREFIX`: letters `a-z`, digits, `- . _` and `/` between the parts; leading and
+/// trailing `/` are dropped. Becomes part of the MediaMTX paths and of the WHEP URL.
+fn path_prefix(get: Getter) -> Result<String, ConfigError> {
+    let key = "PREVIEW_PATH_PREFIX";
+    let Some(v) = text(get, key)? else {
+        return Ok(DEFAULT_PREVIEW_PATH_PREFIX.into());
+    };
+    let v = v.trim_matches('/').to_string();
+    let ok = !v.is_empty()
+        && v.split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+        && v.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._/".contains(&b));
+    if ok {
+        Ok(v)
+    } else {
+        Err(ConfigError::new(
+            key,
+            format!("'{v}': use a-z 0-9 - . _ and / between non-empty parts"),
+        ))
+    }
+}
+
+/// A URL with one of the `schemes`, without credentials, query or fragment; a trailing `/`
+/// is dropped (the paths are appended to it).
+fn url(get: Getter, key: &str, schemes: &[&str]) -> Result<Option<String>, ConfigError> {
+    let Some(v) = text(get, key)? else {
+        return Ok(None);
+    };
+    if !schemes.iter().any(|s| v.starts_with(s)) {
+        return Err(ConfigError::new(
+            key,
+            format!("'{v}' must start with {}", schemes.join(" or ")),
+        ));
+    }
+    if v.contains('@') || v.contains('?') || v.contains('#') || v.chars().any(char::is_whitespace) {
+        return Err(ConfigError::new(
+            key,
+            "must not contain credentials, a query, a fragment or spaces",
+        ));
+    }
+    Ok(Some(v.trim_end_matches('/').to_string()))
 }
 
 fn unsigned(get: Getter, key: &str) -> Result<Option<u64>, ConfigError> {
@@ -385,6 +447,62 @@ mod tests {
     }
 
     #[test]
+    fn preview_urls_are_checked() {
+        let s = Settings::from_sources(
+            env(&[
+                ("PREVIEW_PUBLISH_URL", "rtsp://192.0.2.5:8554/"),
+                ("PREVIEW_WHEP_URL", "http://192.0.2.5:8889"),
+                ("MEDIAMTX_API_URL", "http://127.0.0.1:9997"),
+                ("MEDIAMTX_BIN", "/usr/local/bin/mediamtx"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            s.preview_publish_url.as_deref(),
+            Some("rtsp://192.0.2.5:8554")
+        );
+        assert_eq!(s.preview_whep_url.as_deref(), Some("http://192.0.2.5:8889"));
+        assert_eq!(s.mediamtx_api_url.as_deref(), Some("http://127.0.0.1:9997"));
+        assert_eq!(s.mediamtx_bin, "/usr/local/bin/mediamtx");
+        let bad = |k: &str, v: &str| {
+            Settings::from_sources(env(&[(k, v)]), None)
+                .unwrap_err()
+                .key
+                == k
+        };
+        assert!(bad("PREVIEW_PUBLISH_URL", "http://192.0.2.5:8554"));
+        assert!(bad("PREVIEW_PUBLISH_URL", "rtsp://user:pw@192.0.2.5:8554"));
+        assert!(bad("PREVIEW_WHEP_URL", "rtsp://192.0.2.5"));
+        assert!(bad("PREVIEW_WHEP_URL", "192.0.2.5:8889"));
+        assert!(bad("MEDIAMTX_API_URL", "ftp://192.0.2.5"));
+        // the file takes them, too; empty counts as unset
+        let f = file(&[("PREVIEW_PUBLISH_URL", "rtsp://192.0.2.9:8554")]);
+        let s = Settings::from_sources(env(&[("PREVIEW_WHEP_URL", "")]), Some(&f)).unwrap();
+        assert_eq!(
+            s.preview_publish_url.as_deref(),
+            Some("rtsp://192.0.2.9:8554")
+        );
+        assert_eq!(s.preview_whep_url, None);
+    }
+
+    #[test]
+    fn the_path_prefix_is_checked_and_trimmed() {
+        let ok = |v: &str| {
+            Settings::from_sources(env(&[("PREVIEW_PATH_PREFIX", v)]), None)
+                .unwrap()
+                .preview_path_prefix
+        };
+        assert_eq!(ok("stack/audio-recorder"), "stack/audio-recorder");
+        assert_eq!(ok("/a.b/c_d/"), "a.b/c_d");
+        for bad in ["A", "a b", "a//b", "a/../b", "//", "ä", "a?b"] {
+            let e =
+                Settings::from_sources(env(&[("PREVIEW_PATH_PREFIX", bad)]), None).expect_err(bad);
+            assert_eq!(e.key, "PREVIEW_PATH_PREFIX", "{bad}");
+        }
+    }
+
+    #[test]
     fn defaults() {
         let s = Settings::from_sources(env(&[]), None).unwrap();
         assert_eq!(s.state_dir, PathBuf::from("/config"));
@@ -395,6 +513,10 @@ mod tests {
         assert_eq!(s.mediamtx_whep_port, 8619);
         assert_eq!(s.mediamtx_ice_udp_port, 8219);
         assert_eq!(s.preview_path_prefix, "stack/audio-recorder");
+        assert_eq!(s.preview_publish_url, None);
+        assert_eq!(s.preview_whep_url, None);
+        assert_eq!(s.mediamtx_api_url, None);
+        assert_eq!(s.mediamtx_bin, "mediamtx");
         assert!(s.nmos_tags.is_empty());
         assert!(!s.nmos_dns_sd);
         assert_eq!(s.mxl_domain_scan_path, PathBuf::from("/Volumes/mxl"));

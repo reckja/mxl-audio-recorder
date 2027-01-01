@@ -312,3 +312,133 @@ fn without_libmxl_the_service_runs_and_says_why() {
     sigterm(&child);
     assert_eq!(wait_exit(&mut child), Some(143));
 }
+
+// ---- monitoring: the built-in MediaMTX (SPECIFICATION 8.1.2) -------------------------------
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A stand-in for the MediaMTX program: writes its pid and its configuration path, then waits.
+fn fake_mediamtx(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("fake-mediamtx");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\necho $$ > {d}/pid\necho \"$1\" > {d}/config-arg\nexec sleep 60\n",
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[test]
+fn a_taken_port_of_the_built_in_mediamtx_exits_75() {
+    let dir = state_dir();
+    let bin_path = fake_mediamtx(&dir);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = l.local_addr().unwrap().port();
+    let out = bin()
+        .env("STATE_DIR", &dir)
+        .env("WEB_PORT", free_port().to_string())
+        .env("MEDIAMTX_BIN", &bin_path)
+        .env("MEDIAMTX_RTSP_PORT", taken.to_string())
+        .env("MEDIAMTX_WHEP_PORT", free_port().to_string())
+        .env("MEDIAMTX_ICE_UDP_PORT", free_udp_port().to_string())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(75));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("MEDIAMTX_RTSP_PORT"), "{err}");
+    assert!(!dir.join("pid").exists(), "the program was not started");
+}
+
+#[test]
+fn the_built_in_mediamtx_runs_as_a_child_and_ends_with_sigterm() {
+    let dir = state_dir();
+    let bin_path = fake_mediamtx(&dir);
+    let port = free_port();
+    let mut child = bin()
+        .env("STATE_DIR", &dir)
+        .env("WEB_PORT", port.to_string())
+        .env("MEDIAMTX_BIN", &bin_path)
+        .env("MEDIAMTX_RTSP_PORT", free_port().to_string())
+        .env("MEDIAMTX_WHEP_PORT", free_port().to_string())
+        .env("MEDIAMTX_ICE_UDP_PORT", free_udp_port().to_string())
+        .spawn()
+        .unwrap();
+    wait_ready(port, &mut child);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !dir.join("pid").exists() || !dir.join("config-arg").exists() {
+        assert!(Instant::now() < end, "the child did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let pid: i32 = std::fs::read_to_string(dir.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(pid));
+    let arg = std::fs::read_to_string(dir.join("config-arg")).unwrap();
+    assert_eq!(arg.trim(), dir.join("mediamtx.yml").display().to_string());
+    let yml = std::fs::read_to_string(dir.join("mediamtx.yml")).unwrap();
+    assert!(yml.contains("'~^stack/audio-recorder/':"), "{yml}");
+    let (st, v) = json(port, "GET", "/api/v1/monitor", None);
+    assert_eq!(st, 200);
+    assert_eq!(v["mediamtx"]["builtin"], true);
+    assert_eq!(v["available"], true);
+    assert!(http_get(port, "/metrics")
+        .unwrap()
+        .contains("mxl_recorder_mediamtx_running 1\n"));
+
+    sigterm(&child);
+    assert_eq!(wait_exit(&mut child), Some(143));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !alive(pid),
+        "the MediaMTX child is stopped with the recorder"
+    );
+}
+
+#[test]
+fn without_the_program_the_recorder_starts_and_says_listening_is_not_available() {
+    let port = free_port();
+    let mut child = bin()
+        .env("WEB_PORT", port.to_string())
+        .env("MEDIAMTX_BIN", "/nonexistent/mediamtx")
+        .spawn()
+        .unwrap();
+    wait_ready(port, &mut child);
+    let (st, v) = json(port, "GET", "/api/v1/monitor", None);
+    assert_eq!(st, 200);
+    assert_eq!(v["available"], false);
+    assert_eq!(v["mediamtx"]["running"], false);
+    sigterm(&child);
+    assert_eq!(wait_exit(&mut child), Some(143));
+}
+
+#[test]
+fn invalid_preview_settings_exit_78() {
+    for (k, v) in [
+        ("PREVIEW_PUBLISH_URL", "http://192.0.2.5:8554"),
+        ("PREVIEW_WHEP_URL", "rtsp://192.0.2.5"),
+        ("MEDIAMTX_API_URL", "192.0.2.5:9997"),
+        ("PREVIEW_PATH_PREFIX", "Stack Audio"),
+    ] {
+        let out = bin().env(k, v).output().unwrap();
+        assert_eq!(out.status.code(), Some(78), "{k}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(k));
+    }
+}
