@@ -8,6 +8,7 @@ pub mod engine;
 pub mod http;
 pub mod inputs;
 pub mod monitor;
+pub mod project;
 pub mod nmos;
 pub mod state;
 pub mod takes;

@@ -103,7 +103,9 @@ Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
 - Nimmt man über vorhandenes Material auf, folgt das Überschreiben der gewählten Ebene
   (Gruppe, Block oder Kanal, 6.1). Der Schnitt am vorhandenen Material geschieht beim Stop.
   Die Quelldaten bleiben unverändert (6, nicht-destruktiv).
-- Offen: genaues Verhalten bei mehreren betroffenen Clips und Rückgängig (TODO_).
+- Vorschlag (12.7): beim Stop werden die Clips der aufgenommenen Spuren im Aufnahmebereich ausgeschnitten,
+  als ein Undo-Schritt, immer auf Spurebene.
+- Offen: Ebene (Gruppe, Block, Kanal), Verhalten bei mehreren betroffenen Clips und Rückgängig (TODO_).
 
 ### 3.4 Durchschleifen
 
@@ -303,7 +305,8 @@ Funktion `receiver`). aRec übernimmt diese Form (Milestone 2).
 ## 6. Bearbeitung (DAW-artig, nicht-destruktiv)
 
 - Schneiden, Verschieben und Gain pro Clip. Die Quelldaten werden NIE verändert.
-- Der Schnittzustand wird als Edit-Liste in `STATE_DIR` bzw. der Bibliothek persistiert.
+- Der Schnittzustand (Projekt) wird als Edit-Liste in `STATE_DIR/project.json` persistiert; Modell, Kommandos und
+  Schnittstelle: 12.7.
 
 ### 6.1 Bearbeitungsstufen
 
@@ -346,7 +349,7 @@ Funktion `receiver`). aRec übernimmt diese Form (Milestone 2).
 ### 6.3 Undo und Tastaturkürzel
 
 - **Undo und Wiederherstellen** gibt es als Knöpfe und per Tastatur. Sie gelten nur für
-  Schnitt und Bearbeitung, nicht für Aufnahmen. Tiefe und Persistenz: TODO_.
+  Schnitt und Bearbeitung, nicht für Aufnahmen. Tiefe 200 Schritte, nur im Speicher (Vorschlag, 12.7).
 - **Tastaturkürzel** sind im Menü frei änderbar, mit Lernmodus (Taste drücken, zuweisen),
   wie beim Audioplayer. Beispiele: Teilen = C, Zoom rein = 2, Zoom raus = 1. Der
   Tastaturdialog MUSS vollständig lesbar sein (keine überlagerten Zeilen, auch bei den
@@ -659,6 +662,8 @@ Entscheidungen dieses Abschnitts; was hier nicht steht, gilt wie in 8.1.
   - Die Verbindung eines Eingangs-Slots ist gesperrt (3.6).
   - Bearbeiten während der Aufnahme ist im Show-Modus gesperrt (6.5).
   - Export ist nur im Edit-Modus möglich (9.2).
+  - Schnitt (Clips, Gruppen, Spuren, Undo, Import) ist gesperrt, Marker setzen und umbenennen, Mute, Solo
+    und Aufklappen nicht (12.7, Vorschlag).
   - Lernen und Zuordnen von Funktionen nur im Edit-Modus (6.7).
   - Durchschleifen (3.4), Marker setzen, Scharfschalten und Mithören bleiben bedienbar.
 - Der aktuelle Modus MUSS als Metrik `mxl_recorder_mode` sichtbar sein. Umschalten: `PUT /api/v1/mode` (12.2,
@@ -766,7 +771,7 @@ Allgemein:
   Prototyp `web/` (`armed`, `nameUser`, Format-Kennungen `mono`, `stereo`, `3.0`, `4.0`,
   `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>`; `amb1` wird nie automatisch vergeben, 3.6).
 - Die **Spur der Oberfläche ist der Eingangs-Slot**: `id` = Slot-Schlüssel `in-<n>` (3.6).
-  Gruppen, Clips, Marker, Edit-Liste und Export gibt es noch nicht (Milestones 5 bis 11).
+  Gruppen, Clips, Marker und Edit-Liste: 12.7. Den Export gibt es noch nicht (Milestone 11).
 - Fehler: `{"error":{"code":"<kennung>","message":"<Text, englisch>"}}`. Statuscodes: 400
   `invalid_request`, 404 `not_found`, 409 Sperre oder Zustandskonflikt (`show_mode`, `armed`,
   `recording`, `already_recording`, `not_recording`, `nothing_armed`, `take_exists`,
@@ -877,7 +882,7 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 - Authentisierung über `API_TOKEN`: Vorschlag in 14.1. Offen bleiben CORS (nicht nötig, solange die
   Oberfläche vom selben Port kommt, 12.6), Begrenzung der Clients, Ratenbegrenzung
   fehlgeschlagener Versuche, mehrere Tokens und Rollen.
-- Gruppen, Clips, Marker, Edit-Liste, Export, Formatwahl für nicht verbundene Slots und
+- Gruppen, Clips, Marker und Edit-Liste: 12.7. Export, Formatwahl für nicht verbundene Slots und
   Timecode: spätere Milestones. Das Mithören (`/monitor`, `/downmix`, WHEP) ist in Milestone 10
   im Backend umgesetzt (8.1.2).
 - Einbettung als Widget nur gemäss `WIDGET_FRAME_ANCESTORS`.
@@ -889,6 +894,8 @@ Dateien lesen). `durationFrames` ist der grösste Wert über alle Slot-Kanäle (
 - `STATE_DIR/connections.json`: die aktiven IS-05-Verbindungen. Nach dem Neustart stellt der
   Dienst zuerst den Scharf-Zustand her und dann über `restore` (ohne Sperrprüfung, 3.6) die
   Verbindungen.
+- `STATE_DIR/project.json`: das Projekt (Schnittzustand, 12.7); `STATE_DIR/peaks/`: Zwischenspeicher der
+  Wellenformen (12.7, jederzeit löschbar).
 - `STATE_DIR/downmix.json`: das Downmix-Preset (8.1.2); fehlt die Datei oder ist sie nicht
   lesbar, gilt BS.775. `STATE_DIR/mediamtx.yml`: die erzeugte Konfiguration des eingebauten
   MediaMTX (wird bei jedem Start neu geschrieben).
@@ -923,6 +930,187 @@ Oberfläche und API denselben Ursprung haben (kein CORS).
   map; sonst `application/octet-stream`). `index.html`: `Cache-Control: no-cache`. Andere
   Dateien: `Cache-Control: public, max-age=3600` (Vorschlag; gehashte Dateinamen gibt die
   einzelne `index.html` derzeit nicht her).
+
+### 12.7 Projekt-API (Entwurf, Schnittmodell im Backend)
+
+Das **Projekt** ist der nicht-destruktive Schnittzustand (6): Gruppen, Spuren, Clips, Marker,
+Bereichs-Hüllkurven und die Take-Eigenschaften (gut/schlecht, Name, Notiz, Farbe). Es gibt
+genau ein Projekt. Die Audiodaten der Takes (`LIBRARY_DIR`) werden nie verändert (6). Alles
+hier ist ein **Vorschlag**, solange Jan es nicht bestätigt; nur Backend, die Oberfläche
+(`web/`) wird später angebunden.
+
+**Speicherformat und Begriffe.** Das Projekt ist ein JSON-Objekt
+`{format:"arec-project", version:1, nextId, groups[], tracks[], takes[], clips[], markers[], envs[]}`
+(camelCase). Die Feldnamen folgen `web/src/project.ts` und `web/src/types.ts`; Abweichungen
+(der Prototyp-Export ist damit **nicht** unverändert importierbar, die Umrechnung ist Sache
+der Oberfläche):
+
+- **Zeit in Frames** (ganze Zahlen, Samples bei 48 kHz), nicht Sekunden: `start`, `dur`,
+  `srcOffset`, `refAlign`, `chOffset[]`, `fadeIn`, `fadeOut`, Marker-`t`, Bereichsgrenzen `a`, `b`.
+  `start`, `t`, `a`, `b` sind **absolute Positionen auf dem Takt** (2: Sample-Index auf der
+  Plattform-Uhr); `srcOffset` ist relativ zum Take-Start (`startIndex` des Takes). Ob die
+  Oberfläche die Zeit relativ zu einem Projektanfang zeigt: `TODO_`.
+- `tracks[]`: die Spur ist der Eingangs-Slot, `id` = `in-<n>` (12.2). Das Projekt hält je Spur
+  `{id, name, format, nmosId, groupId, color?, mute, solo, expanded, folded, height?}`; `name`
+  und `format` sind ein Abbild des Eingangs (das Backend führt sie nach; `format` bleibt
+  bei getrennter Verbindung der letzte Wert). Es gibt keine Felder `armed`, `thru`, `monitor`,
+  `kind`, `input`, `conn`, `be` (das ist der Eingang, 12.2). Spuren entstehen und
+  verschwinden mit den Eingängen (eine Spur mit Clips bleibt beim Entfernen des Eingangs erhalten).
+- `groups[]`: `{id, name, color, collapsed}`. Neue Spuren kommen in die erste Gruppe; gibt
+  es keine, legt das Backend die Gruppe `Gruppe 1` an.
+- `takes[]`: nur die **Überlagerung** der Bibliothek: `{id, name?, note, bad, color?}`
+  (`name` übersteuert den Namen aus `take.json`; `bad` ist der Standard-Status des Takes, 5.1).
+  Start, Dauer und Dateien liefert `GET /api/v1/takes` (12.2).
+- `clips[]`: `{id, trackId, takeId, start, dur, srcOffset, gainDb, refAlign, chOffset[], fadeIn,
+  fadeOut, fadeInShape, fadeOutShape, muted?, bad?, color?, fmt?, chTaken?[], src?{trackId, ch}}`.
+  Kanalindizes (`chOffset`, `chTaken`, `src.ch`) sind **0-basiert** wie im Prototyp (die
+  Datei `<slot>_<NN>.wav` hat `NN` = Index + 1). `fadeInShape`/`fadeOutShape`: `fast`, `linear`,
+  `slow`, `smooth`. `bad` fehlt = der Take-Status gilt (5.1); `null` im Patch entfernt ihn.
+  Die Quelle eines Clips ergibt sich wie im Prototyp aus `trackId` (Slot) beziehungsweise
+  `src` (einzelner Kanal); `GET /project/clips/{id}` löst sie zu `sources[]` auf (`{slot, channel, row, offset}`): je Quellkanal der Slot, der
+  0-basierte Kanal in der Datei `<slot>_<NN>.wav`, die Kanalzeile auf der Spur und der
+  Versatz `chOffset` (Export, 9).
+- `markers[]`: `{id, t, name, takeId?}`. `envs[]`: Bereichs-Hüllkurven `{id, a, b, gainDb, fadeIn,
+  fadeOut, inShape, outShape}` (4.1, 6.6; gelten wie im Prototyp für alle Spuren; in der
+  Exportabfolge nach den Clip-Werten, Reihenfolge `TODO_` im Export-PR).
+- Ids: `g<N>` (Gruppe), `clip<N>`, `m<N>` (Marker), `env<N>`, aus dem Zähler `nextId`
+  (wächst nur). Take-Ids und Spur-Ids kommen aus der Aufnahme (3, 12.2).
+
+**Regeln (Validierung)**, geprüft für jeden geänderten Clip und beim Import
+(Verletzung: 400 `invalid_request`, ausser wo ein anderer Code steht):
+
+- Spur und Take des Clips MÜSSEN existieren (Take: in der Bibliothek, sonst 409 `take_missing`;
+  beim Import genügt der Eintrag nur, wenn der Take noch nicht da ist, dann entfällt die
+  Grenzprüfung); `fmt`/Spurformat MUSS ein Format aus 2.1 sein (`mono`, `stereo`, `3.0`, `4.0`,
+  `amb1`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` mit N von 5 bis 64 ausser 6, 8, 10, 12);
+  `chOffset` hat genau so viele Einträge wie das Format Kanäle.
+- `start` >= 0, `dur` >= 1, `srcOffset` >= 0, `gainDb` von -48 bis 12 (Vorschlag); Fades
+  werden auf `dur/2` begrenzt. Clip-Grenzen MÜSSEN in der Quelle liegen: für jeden Quellkanal
+  gilt `srcOffset + dur` <= Ende der Datei(en), `srcOffset` >= Anfang der Datei(en) (relativ zum
+  Take-Start; ein später scharf geschalteter Slot beginnt später, 3.6). Der Versatz
+  `chOffset` wird dabei nicht berücksichtigt (`TODO_`: der Export füllt Lücken mit Stille).
+- **Keine Überlappung**: zwei Clips derselben Spur dürfen sich in der Zeit nicht überschneiden,
+  wenn sie eine gemeinsame Kanalzeile belegen (Zeilen = Kanäle der Spur ohne `chTaken`).
+  Verletzung: 409 `target_busy`. Gilt für jede Änderung eines Clips (Verschieben, Trimmen,
+  Einfügen, Duplizieren, Kopieren); nicht für den Überschreib-Schnitt beim Stop (unten).
+- Ablegen auf eine andere Spur (`drop`): die Regeln von 6.2 (Mono-Clips und einzelne Kanäle auf
+  Monospuren oder in eine freie Kanalzeile, Block-Clips nur auf Blöcke gleichen Formats, ein
+  Clip mit abweichendem Aufnahmeformat `fmt` bleibt auf seiner Spur). Verstoss: 409
+  `drop_refused`; der Clip bleibt unverändert.
+- Die Summe der Kanäle aller Spuren mit Format ist höchstens 64 (2).
+- Projektdatei: unbekannte Felder werden ignoriert; `version` grösser als bekannt: 400
+  beim Import, beim Start wird die Datei nicht überschrieben (unten).
+
+**Bearbeitungsstufen (6.1).** Die Kommandos für Clips nehmen `clipIds` und `level`
+(`group`, `block` oder `channel`, Standard `block`). Bei `group` wirkt das Kommando zusätzlich
+auf alle Clips, die zum selben Take und zur selben Gruppe gehören und sich mit einem
+gewählten Clip zeitlich überschneiden (Vorschlag aus 6.1; wie `linked()` im Prototyp).
+`block` und `channel` wirken nur auf die genannten Clips.
+
+**Undo/Redo (6.3).** Jedes Kommando ist ein Schritt mit seiner Umkehrung (die geänderten
+Objekte vor und nach dem Schritt). Tiefe **200** Schritte, nur im Speicher (nach einem
+Neustart leer; Vorschlag, entscheidet 6.3 "Tiefe und Persistenz"). Ein neuer Schritt leert
+Redo. Mehrere Kommandos mit demselben `coalesce`-Schlüssel (Textfeld im Body, höchstens 64
+Zeichen) innerhalb von 1 s ergeben **einen** Schritt (Ziehen). Undo und Redo gelten nur für
+diese Kommandos, **nie** für Aufnahmen: ein Take und seine automatisch gelegten Clips
+(unten) sind kein Schritt; Rückgängig berührt nur, was der Schritt geändert hat. Wird ein Take
+aus der Bibliothek gelöscht (5.2, endgültig), verschwinden seine Clips aus dem Projekt und
+aus allen Schritten. Nicht rückgängig zu machen sind: Mute/Solo/Aufklappen/Einklappen
+von Spuren und das Einklappen von Gruppen (wie `track_flag` im Prototyp), der Import und die
+automatische Anpassung der Spuren an die Eingänge.
+
+**Aufnahme und Projekt (5, 5.2, 6.5).**
+
+- **Beim Stop** legt das Backend für jeden aufgenommenen Slot einen Clip auf die gleichnamige
+  Spur: `start` = erster Frame der Datei des Slots, `srcOffset` = dessen Abstand zum
+  Take-Start (0, ausser bei später scharf geschalteten Slots), `dur` = Länge der Datei(en),
+  `refAlign` = Take-Start. Weicht die Kanalzahl der Aufnahme vom Format der Spur ab, trägt
+  der Clip `fmt` (ein Format gleicher Kanalzahl). Der Status `bad` der Clips fehlt (der Take
+  gilt, 5.1). Es ist **kein** Undo-Schritt.
+- **Überschreiben (3.3, Vorschlag)**: vorhandene Clips auf diesen Spuren werden im Bereich
+  der neuen Clips ausgeschnitten (Rest links und rechts bleibt, Überlappungen unter 10 ms
+  werden ignoriert). Das ist **ein** Undo-Schritt, der nur die ausgeschnittenen Clips
+  zurückholt; die neuen Clips bleiben (dann überlagern sie die zurückgeholten). Die Ebene
+  (Gruppe, Block, Kanal, 3.3) wird nicht berücksichtigt: immer die ganze Spur; Verhalten bei
+  mehreren betroffenen Clips und Rückgängig: weiter `TODO_` (3.3).
+- **Während der Aufnahme** zeigt `GET /project` zusätzlich je aufnehmendem Slot einen
+  **virtuellen Clip** `{id:"live-<takeId>-<slot>", live:true, start, dur, ...}` mit `dur` =
+  bisher geschriebene Frames (aus dem Status, 12.3 `status`). Er ist **nicht Teil des
+  Projekts** (nicht gespeichert, nicht in den WebSocket-Änderungen): die Oberfläche lässt
+  ihn wachsen und ersetzt ihn beim Stop durch den echten Clip. Kommandos auf ihn: 409
+  `clip_recording` ("bis zum Stop ausgenommen", 6.5). Ein später scharf geschalteter Slot
+  zeigt seinen Clip ab dem Take-Start (`TODO_`: eigener Startindex).
+- Den **Schnittcursor** und den Aufnahmekopf gibt es nur in der Oberfläche; die Kommandos
+  tragen ihre Position (`at`) selbst. Sprünge des Schnittcursors berühren die Aufnahme nie.
+- Bearbeiten im **Edit-Modus** ist auch während der Aufnahme erlaubt, im **Show-Modus** nicht
+  (409 `show_mode`, 10). Im Show-Modus bleiben erlaubt: Marker setzen und umbenennen, Mute,
+  Solo, Aufklappen, Einklappen (ohne Undo). Marker löschen und verschieben, jede Clip-,
+  Gruppen- und Spuränderung sowie Undo, Redo und Import sind gesperrt.
+- Nicht umgesetzt (`TODO_`): "Take-Automatik aus = an den letzten Take anhängen" (5), die
+  Ebene beim Überschreiben, Wellenform des laufenden Takes.
+
+**Persistenz (12.5).** `STATE_DIR/project.json` (atomar geschrieben), gespeichert höchstens
+1 s nach jeder Änderung (Autosave, ausserdem beim Beenden, V8) und geladen beim Start. Ist
+die Datei nicht lesbar oder neuer als bekannt, wird sie nicht überschrieben, sondern nach
+`project.json.unreadable-<unix>` verschoben; der Dienst startet mit einem leeren Projekt und
+meldet es im Log.
+
+| Methode und Pfad | Wirkung |
+|---|---|
+| `GET /api/v1/project` | das Projekt (Speicherformat) plus `revision`, `canUndo`, `canRedo` und die virtuellen Clips der Aufnahme |
+| `PUT /api/v1/project` | ersetzt das Projekt (Import, 9); Body im Speicherformat; nur im Edit-Modus und nicht während der Aufnahme (409 `recording`); leert Undo und Redo. Antwort wie `GET` |
+| `POST /api/v1/project/undo`, `.../redo` | ein Schritt zurück oder vor; Antwort wie jede Änderung, `changed:false` ohne Schritt |
+| `POST /api/v1/project/groups` | Body `{name?, color?}`; 201 |
+| `PATCH /api/v1/project/groups/{id}` | `{name?, color?, index?, collapsed?}` (`collapsed` ohne Undo) |
+| `DELETE /api/v1/project/groups/{id}` | nur leere Gruppen, sonst 409 `group_not_empty` |
+| `PATCH /api/v1/project/tracks/{id}` | `{groupId?, index?, color?, height?, mute?, solo?, expanded?, folded?}`; `index` = Platz in der Gruppe (ab 0), `color` und `height` mit `null` zurücksetzen; die letzten vier ohne Undo |
+| `GET /api/v1/project/clips/{id}` | der Clip mit `sources[]` |
+| `POST /api/v1/project/clips/split` | `{clipIds, at, level?}`; Clips, in denen `at` mindestens 10 ms (480 Frames) von beiden Rändern liegt, werden geteilt (Fade-out links und Fade-in rechts entfallen); `created` = die rechten Teile |
+| `POST /api/v1/project/clips/delete` | `{clipIds, level?}` |
+| `POST /api/v1/project/clips/duplicate` | `{clipIds, level?}`; die Kopien liegen direkt hinter der Auswahl (Spanne der Auswahl als Abstand) |
+| `POST /api/v1/project/clips/move` | `{clipIds, delta, copy?, level?, coalesce?}`: Verschieben in der Zeit (Frames, auch negativ), auf derselben Spur; `copy` kopiert |
+| `POST /api/v1/project/clips/drop` | `{clipId, start, trackId, ch?, toRow?, copy?}`: auf eine andere Spur oder Kanalzeile (6.2): `ch` = ein einzelner Kanal des Block-Clips, `toRow` = Zielkanalzeile; Regeln oben |
+| `POST /api/v1/project/clips/trim` | `{clipId, edge:"start"\|"end", to, level?, coalesce?}`: neuer Rand (absolut); wird auf Quelle, Mindestlänge 2400 Frames (50 ms) und auf alle Clips der Auswahl begrenzt (`clamped:true`) |
+| `POST /api/v1/project/clips/patch`, `PATCH /api/v1/project/clips/{id}` | `{clipIds, level?, coalesce?, patch:{gainDb?, muted?, bad?, color?, fadeIn?, fadeOut?, fadeInShape?, fadeOutShape?, chOffset?}}` (bei `PATCH` ohne `clipIds`/`level`); `bad:null`, `color:null` entfernen den Wert (5.1) |
+| `POST /api/v1/project/clips/{id}/sync` | setzt den Clip synchron: `start = refAlign + srcOffset`, `chOffset` alle 0 |
+| `POST /api/v1/project/clips/paste` | `{clips:[clip], at, coalesce?}`: legt Kopien der Clips (Objekte wie von `GET`, `id` wird ignoriert) so, dass der früheste bei `at` beginnt; die Zwischenablage hält die Oberfläche |
+| `POST /api/v1/project/range` | `{op, a, b, trackIds?}` (4.1, 6.6) mit `op` = `mute` (teilt an `a` und `b`, das Mittelstück wird stumm), `delete` (Lücke), `cut` (wie `delete`, Antwort `removed[]` = die entnommenen Stücke als Clips), `copy` (nichts geändert, `removed[]` = die Stücke), `duplicate` (Stücke hinter `b`) und `normalize` (Mittelstück, `gainDb` so, dass die Spitze -0,1 dBFS erreicht, in den Grenzen von -48 bis 12 dB; aus den Audiodateien gelesen). Ohne `trackIds` alle Spuren |
+| `PUT /api/v1/project/envs` | `{a, b, gainDb?, fadeIn?, fadeOut?, inShape?, outShape?}`: legt die Hüllkurve für den Bereich an oder ändert die mit gleichem `a`, `b` |
+| `DELETE /api/v1/project/envs/{id}` | |
+| `POST /api/v1/project/markers` | `{t, name?, takeId?}`; 201; Standardname `Marker <n>`; erlaubt im Show-Modus |
+| `PATCH /api/v1/project/markers/{id}` | `{t?, name?}` (`t` im Show-Modus gesperrt) |
+| `DELETE /api/v1/project/markers/{id}` | im Show-Modus gesperrt (5) |
+| `PATCH /api/v1/project/takes/{id}` | `{name?, note?, bad?, color?}` (Take muss in der Bibliothek sein; `bad` setzt **alle** Clips des Takes, ihre Übersteuerung entfällt, 5.1; `color:null` setzt zurück) |
+| `POST /api/v1/project/takes/{id}/insert` | `{at, trackIds?}`: legt den Take auf die Timeline, jeder Slot bei `at` + Abstand des Slots (5.2); ohne `trackIds` alle Slots des Takes, deren Spur es noch gibt (sonst 409 `tracks_missing`); belegtes Ziel: 409 `target_busy`; unvollständiger Take: 409 `take_incomplete` |
+| `POST /api/v1/project/takes/{id}/remove` | entfernt die Clips des Takes von der Timeline; der Take bleibt in der Bibliothek, Undo holt sie zurück (5.2) |
+| `GET /api/v1/takes/{id}/peaks` | Überblicksdaten der Wellenform (unten) |
+
+`DELETE /api/v1/takes/{id}` (12.2) entfernt zusätzlich die Clips und die Überlagerung des
+Takes aus dem Projekt.
+
+**Antwort einer Änderung**: `{revision, canUndo, canRedo, changed, created[], removed[]?, clamped?,
+delta}`. `revision` zählt jede Änderung des Projekts (auch Undo). `delta` nennt, was sich
+geändert hat: `{groups, tracks, takes, clips, markers, envs}`, je `{upsert:[objekt], remove:[id]}`
+(leere fehlen), dazu `order:{groups?:[id], tracks?:[id]}` mit der neuen Reihenfolge, wenn sie
+sich ändert. Eine Änderung ohne Wirkung (`changed:false`) ist kein Undo-Schritt.
+
+**WebSocket (12.3)**: je Änderung `{"type":"project","event":<e>,"revision":N,"canUndo":b,
+"canRedo":b,"delta":{...}}`; `event` = `changed` (Kommando), `undo`, `redo`, `system` (Clips
+eines neuen Takes, Anpassung der Spuren an die Eingänge, Löschen eines Takes) oder `replaced`
+(Import, ohne `delta`: neu laden). Ein Client, dem eine Revision fehlt (Lücke in `revision`
+oder nach Wiederverbinden), lädt `GET /project` neu.
+
+**Wellenform** (`GET /api/v1/takes/{id}/peaks?slot=<slot>&channel=<n>&columns=<n>&from=<frame>&to=<frame>`):
+`channel` ist 1-basiert wie der Dateiname (Standard 1), `from`/`to` relativ zum Take-Start in
+Frames (Standard 0 und Ende der Datei), `columns` 1 bis 8192 (Standard 1024). Antwort
+`{takeId, slot, channel, from, to, columns, framesPerColumn, min[], max[]}` mit linearen Werten
+je Spalte (-1 bis 1, Spitzen über 1 bleiben erhalten). Lücken vor dem Anfang einer später
+gestarteten Datei zählen als Stille (0). 400 bei ungültigen Angaben, 404 für unbekannten
+Take, Slot oder Kanal, 409 `take_incomplete` für einen laufenden oder abgestürzten Take.
+Gelesen werden die WAV-Dateien des Takes (auch mehrere Teile); ab 4096 Frames je Spalte aus einem
+**Zwischenspeicher** (Blockwerte über 4096 Frames, im Speicher und als Datei
+`STATE_DIR/peaks/<take>/<datei>.pk`, gültig für genau die Dateigrösse; gelöscht mit dem Take), darunter
+direkt aus der Datei.
 
 ## 13. Web-Oberfläche
 
