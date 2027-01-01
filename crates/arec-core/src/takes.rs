@@ -34,6 +34,12 @@ pub struct TakeJson {
     pub file_format: String,
     /// Longest channel in frames (parts added up); `None` while the take is not complete.
     pub duration_frames: Option<u64>,
+    /// Recorded as a ring take (SPECIFICATION.md 3.1): its oldest segments may be deleted.
+    pub ring: bool,
+    /// Take status "good" (5.1, take level); protects ring segments when `protect` is on.
+    pub good: bool,
+    /// Completed after a crash (ring takes only).
+    pub recovered: bool,
     pub files: Vec<TakeFileJson>,
 }
 
@@ -75,6 +81,9 @@ pub fn parse_manifest(text: &str) -> Option<TakeJson> {
         sample_rate: v["sample_rate"].as_u64().unwrap_or(48_000),
         file_format: v["file_format"].as_str().unwrap_or_default().to_string(),
         duration_frames,
+        ring: v["ring"].as_bool().unwrap_or(false),
+        good: v["good"].as_bool().unwrap_or(false),
+        recovered: v["recovered"].as_bool().unwrap_or(false),
         files,
     })
 }
@@ -102,6 +111,15 @@ pub fn list(library_dir: &Path) -> Vec<TakeJson> {
         .unwrap_or_default();
     takes.sort_by(|a, b| (a.created_unix, &a.id).cmp(&(b.created_unix, &b.id)));
     takes
+}
+
+/// Set the take status "good" (take level, 5.1). `Ok(false)`: there is no such take.
+pub fn set_good(library_dir: &Path, id: &str, good: bool) -> std::io::Result<bool> {
+    if read(library_dir, id).is_none() {
+        return Ok(false);
+    }
+    crate::engine::window::update_manifest(&library_dir.join(id), |m| m["good"] = good.into())?;
+    Ok(true)
 }
 
 /// Delete a take for good (no trash). `Ok(false)`: there is no such take. Only a
@@ -194,6 +212,19 @@ mod tests {
             assert!(!delete(&lib, bad).unwrap(), "{bad}");
         }
         assert!(dir.path().join("outside").join("take.json").exists());
+    }
+
+    #[test]
+    fn good_is_kept_in_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        write_take(dir.path(), "a", 1, true);
+        assert!(!read(dir.path(), "a").unwrap().good);
+        assert!(set_good(dir.path(), "a", true).unwrap());
+        let t = read(dir.path(), "a").unwrap();
+        assert!(t.good && !t.ring);
+        assert_eq!(t.files.len(), 3, "the rest of the manifest is kept");
+        assert!(!set_good(dir.path(), "missing", true).unwrap());
+        assert!(!set_good(dir.path(), "..", true).unwrap());
     }
 
     #[test]

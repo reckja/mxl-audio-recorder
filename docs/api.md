@@ -52,7 +52,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://192.0.2.10:8210/api/v1/state
 | `GET /api/v1/state` | the whole state: mode, engine, recording, inputs, status |
 | `GET /api/v1/inputs`, `GET /api/v1/inputs/{id}` | inputs |
 | `POST /api/v1/inputs` | create an input (201); its NMOS receiver is registered |
-| `PATCH /api/v1/inputs/{id}` | `{name?, armed?}`; a text name sets `nameUser`, `null` releases it |
+| `PATCH /api/v1/inputs/{id}` | `{name?, armed?, thru?}`; a text name sets `nameUser`, `null` releases it; `thru` is the pass-through switch (default `true`, also usable in show mode and while recording) |
 | `DELETE /api/v1/inputs/{id}` | remove input and receiver (204); 409 in show mode, while armed or recording |
 | `POST /api/v1/inputs/arm` | `{armed: true\|false}`, "arm all"; answers `{changed, unconnected}`; 409 while recording |
 | `GET /api/v1/mode`, `PUT /api/v1/mode` | `edit` or `show` (not persistent, starts as `edit`) |
@@ -61,6 +61,8 @@ curl -H "Authorization: Bearer $API_TOKEN" http://192.0.2.10:8210/api/v1/state
 | `POST /api/v1/transport/stop` | stops the take, answers `{take}` |
 | `GET /api/v1/takes`, `GET /api/v1/takes/{id}` | takes from `LIBRARY_DIR/<id>/take.json` |
 | `DELETE /api/v1/takes/{id}` | delete a take for good (204) |
+| `PATCH /api/v1/takes/{id}` | `{good}`: take status "good" (proposal); protects ring segments |
+| `GET /api/v1/ring`, `PUT /api/v1/ring` | ring recording: `{config, status}`; `PUT` takes any of `{on, by: "time"\|"size", minutes, gb, protect}`, 409 while recording and in show mode (proposal) |
 | `GET /api/v1/monitor` | monitoring status: `{available, mediamtx{builtin, running, restarts, lastExit}, whep, maxSessions, sessions[]}` |
 | `PUT /api/v1/monitor/{session}` | start or change the listening of a browser session: `{select:[{input, channel?}]}` (channel 1-based, none = the whole block); an empty list ends it. Answers `{session, path, whepUrl, state, error, keepaliveSeconds, selection[], downmix}` |
 | `GET /api/v1/monitor/{session}` | the same, 404 without a session |
@@ -76,6 +78,7 @@ An input:
 ```json
 {"id":"in-1","number":1,"nmosId":"<uuid>","label":"aRec Eingang 1","name":"Stage Mics",
  "nameUser":false,"format":"stereo","channels":2,"armed":false,"armedUnconnected":false,
+ "thru":true,"thruLive":{"active":false,"domainId":null,"flowId":null,"frames":0,"errors":0,"lastError":null},
  "connection":{"state":"connected","domainId":"<uuid>","flowId":"<uuid>","senderId":"<uuid>"},
  "level":{"peakDb":-12.3,"rmsDb":-20.1},
  "live":{"gapEvents":0,"gapFrames":0,"overrunFrames":0,"readErrors":0,"writeErrors":0,
@@ -144,12 +147,13 @@ The server sends JSON objects with a `type`; clients send nothing that is acted 
 | `type` | Content |
 |---|---|
 | `state` | **first message**: the same as `GET /api/v1/state` |
-| `input` | `{event, id, input}`; `event` is `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed` or `state` (`connected` and `no_signal` switch); `input` is the whole object, `null` for `removed` |
+| `input` | `{event, id, input}`; `event` is `created`, `removed`, `connected`, `pending`, `disconnected`, `renamed`, `armed`, `thru` or `state` (`connected` and `no_signal` switch); `input` is the whole object, `null` for `removed` |
 | `recording` | `{recording, take}`: start (`take` null) and stop (`recording` null, `take` set) |
 | `project` | `{event, revision, canUndo, canRedo, delta?}`: a change of the project (see Project) |
 | `mode` | `{mode}` |
+| `ring` | `{event, ring}`: `event` is `config` or `segment`; `ring` as `GET /api/v1/ring` (proposal) |
 | `meters` | about 20 Hz: `{inputs:{"in-1":{peakDb:[..],rmsDb:[..]}}}`, dBFS per channel, floor -120 |
-| `status` | about 1 Hz: `{status, inputs:{"in-1":{live}}}` with gap counters, write buffer fill, free bytes |
+| `status` | about 1 Hz: `{status, inputs:{"in-1":{live, thruLive}}, ring}` with gap counters, write buffer fill, free bytes, pass-through output and ring window |
 
 A client that cannot keep up is closed (code 1013) and takes the state again when it
 reconnects; the shutdown closes sockets with code 1001.
@@ -175,3 +179,16 @@ the WebSocket, and calls `POST/PATCH/DELETE /inputs`, `POST /inputs/arm`, `PUT /
 `live.recordedFrames` (48 kHz), the meters show `peakDb`, `writeBufferFill` is read as a fraction
 0 to 1. Everything else in the UI stays local and is greyed out ("follows in a later version").
 See SPECIFICATION.md 13.2.
+
+## Ring recording and pass-through (proposals)
+
+- **Ring recording** (SPECIFICATION.md 3.1): with `on` set, a take started afterwards is a ring
+  take. It is written in segments (`min(10 min, max(5 s, limit/3))`); when a new segment opens,
+  the oldest whole segments of all ring takes are deleted until the window plus the new segment
+  fits the limit (`by: "time"`: `minutes`; `by: "size"`: `gb`, 1 GB = 10^9 bytes). With `protect`,
+  segments of takes with `good: true` are kept (set it with `PATCH /takes/{id}`). Non-ring takes
+  are never touched. Segment boundaries are sample-exact: the next part starts at the next sample.
+  A ring take a crash left open is completed at the next start (`recovered: true`).
+- **Pass-through** (3.4): an armed, connected input with `thru` on is written to an MXL flow in the
+  own output domain (`MXL_OUTPUT_DOMAIN_DIR`), same sample indexes. There is **no NMOS sender for
+  it yet** (`TODO_`); `thruLive.domainId` and `thruLive.flowId` name the flow.

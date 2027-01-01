@@ -37,6 +37,7 @@ use crate::monitor::Monitor;
 use crate::nmos::{self, Deps, InputNode, RemoveError};
 use crate::project::peaks::PeakCache;
 use crate::project::{Store as ProjectStore, PROJECT_FILE};
+use crate::ring::{self, RingJson, RingPatch, RingSettings};
 use crate::takes::{self, TakeJson};
 use crate::{AppError, VERSION};
 
@@ -254,18 +255,32 @@ pub fn engine_from_settings(cfg: &Settings) -> (Arc<Engine>, MxlState) {
         MxlLib::Dir(d) => libmxl::load(Some(d)).map_err(|e| (true, e)),
     };
     match loaded {
-        Ok(api) => (
-            Arc::new(Engine::with_mxl(
-                ecfg,
-                api,
-                cfg.mxl_domain_scan_path.clone(),
-            )),
-            MxlState {
-                required: true,
-                loaded: true,
-                error: None,
-            },
-        ),
+        Ok(api) => {
+            let engine = Engine::with_mxl(ecfg, api.clone(), cfg.mxl_domain_scan_path.clone());
+            // Pass-through needs the own output domain (SPECIFICATION.md 3.4); without
+            // `MXL_OUTPUT_DOMAIN_DIR` it stays off and the status says why.
+            if let Some(dir) = &cfg.mxl_output_domain_dir {
+                let id = cfg
+                    .mxl_output_domain_id
+                    .as_deref()
+                    .and_then(|t| t.trim().parse::<Uuid>().ok());
+                engine.set_sink_factory(Some(Arc::new(libmxl::MxlSinkFactory::new(
+                    api,
+                    dir.clone(),
+                    id,
+                    cfg.nmos_label.clone().unwrap_or_else(|| "aRec".into()),
+                    cfg.mxl_history_duration_ns,
+                ))));
+            }
+            (
+                Arc::new(engine),
+                MxlState {
+                    required: true,
+                    loaded: true,
+                    error: None,
+                },
+            )
+        }
         Err((required, reason)) => {
             if required {
                 tracing::error!("{reason}; the recorder cannot connect or record");
@@ -349,6 +364,18 @@ pub struct LiveJson {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ThruLiveJson {
+    /// The output is being written now: the slot is armed, the switch is on, the flow is open.
+    pub active: bool,
+    pub domain_id: Option<String>,
+    pub flow_id: Option<String>,
+    pub frames: u64,
+    pub errors: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct InputJson {
     pub id: String,
     pub number: u32,
@@ -360,6 +387,10 @@ pub struct InputJson {
     pub channels: u16,
     pub armed: bool,
     pub armed_unconnected: bool,
+    /// Pass-through switch (SPECIFICATION.md 3.4), on by default.
+    pub thru: bool,
+    /// The output flow of the pass-through (`null` without a connection).
+    pub thru_live: Option<ThruLiveJson>,
     pub connection: ConnectionJson,
     pub level: Option<LevelJson>,
     pub live: Option<LiveJson>,
@@ -399,6 +430,7 @@ pub struct StateJson {
     pub recording: Option<RecordingJson>,
     pub inputs: Vec<InputJson>,
     pub status: StatusJson,
+    pub ring: RingJson,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -465,6 +497,9 @@ pub struct Recorder {
     ws_clients: AtomicUsize,
     ws_send_timeout_ms: AtomicU64,
     dirs: Mutex<DirHealth>,
+    ring_cfg: Mutex<RingSettings>,
+    /// `Engine::ring_changes` as the sampler saw it last.
+    ring_seen: AtomicU64,
 }
 
 impl Recorder {
@@ -490,7 +525,17 @@ impl Recorder {
             if v.armed {
                 let _ = engine.set_armed(&v.key, true);
             }
+            let _ = engine.set_thru(&v.key, v.thru);
         }
+        // Ring takes a crash left without an end are completed first, so that their
+        // segments count for the window again (SPECIFICATION.md 3.1).
+        for id in engine::window::recover_ring_takes(&cfg.library_dir) {
+            tracing::warn!("ring take {id} was not finished and has been completed");
+        }
+        let ring_cfg = ring::load(&cfg.state_dir.join(ring::RING_FILE)).unwrap_or_else(|e| {
+            tracing::error!("{e}; ring recording starts with its defaults");
+            RingSettings::default()
+        });
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (closing, _) = watch::channel(false);
         let status = Arc::new(engine.status());
@@ -526,6 +571,8 @@ impl Recorder {
                 state_ok: true,
                 library_ok: true,
             }),
+            ring_cfg: Mutex::new(ring_cfg),
+            ring_seen: AtomicU64::new(0),
         });
         recorder.check_dirs();
         recorder.project_sync();
@@ -715,6 +762,15 @@ impl Recorder {
             channels,
             armed: v.armed,
             armed_unconnected: v.armed && !connected,
+            thru: v.thru,
+            thru_live: live_slot.filter(|_| connected).map(|l| ThruLiveJson {
+                active: l.thru_active,
+                domain_id: l.thru_flow.map(|f| f.0.to_string()),
+                flow_id: l.thru_flow.map(|f| f.1.to_string()),
+                frames: l.thru_frames,
+                errors: l.thru_errors,
+                last_error: l.thru_error.clone(),
+            }),
             connection: ConnectionJson {
                 state,
                 domain_id: domain.map(|d| d.to_string()),
@@ -772,7 +828,83 @@ impl Recorder {
             recording,
             inputs,
             status,
+            ring: self.ring_json(),
         }
+    }
+
+    /// The ring recording setting and the state of the window (SPECIFICATION.md 3.1).
+    pub fn ring_json(&self) -> RingJson {
+        let cfg = *lock(&self.ring_cfg);
+        let status = lock(&self.status).clone();
+        let armed_channels: usize = status
+            .slots
+            .iter()
+            .filter(|s| s.armed && s.connected)
+            .map(|s| s.channels)
+            .sum();
+        ring::view(
+            &cfg,
+            &self.engine.ring_status(),
+            armed_channels as u64,
+            status.free_bytes,
+        )
+    }
+
+    /// Change the ring recording setting. Refused in show mode and while a take runs.
+    pub async fn put_ring(&self, patch: RingPatch) -> Result<RingJson, ApiError> {
+        self.check_live()?;
+        if self.app.mode() == Mode::Show {
+            return Err(ApiError::conflict(
+                "show_mode",
+                "ring recording is locked in show mode",
+            ));
+        }
+        if self.engine.is_recording() {
+            return Err(ApiError::conflict(
+                "recording",
+                "ring recording cannot be changed while a take is recording",
+            ));
+        }
+        let path = self.state_dir.join(ring::RING_FILE);
+        let changed = {
+            let mut cfg = lock(&self.ring_cfg);
+            let next = cfg.apply(&patch).map_err(ApiError::invalid)?;
+            if next != *cfg {
+                ring::save(&path, &next).map_err(ApiError::internal)?;
+                *cfg = next;
+                true
+            } else {
+                false
+            }
+        };
+        let view = self.ring_json();
+        if changed {
+            self.publish(json!({"type": "ring", "event": "config", "ring": view}));
+        }
+        Ok(view)
+    }
+
+    /// Set the take status "good" (take level, SPECIFICATION.md 5.1).
+    pub async fn patch_take(&self, id: &str, good: bool) -> Result<TakeJson, ApiError> {
+        self.check_live()?;
+        if lock(&self.recording)
+            .as_ref()
+            .is_some_and(|r| r.take_id == id)
+        {
+            return Err(ApiError::conflict(
+                "take_running",
+                "the take is being recorded; stop it first",
+            ));
+        }
+        let (dir, id2) = (self.library_dir.clone(), id.to_string());
+        let found = tokio::task::spawn_blocking(move || takes::set_good(&dir, &id2, good))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| ApiError::internal(format!("changing the take failed: {e}")))?;
+        if !found {
+            return Err(ApiError::not_found(format!("there is no take {id}")));
+        }
+        self.take(id).await
     }
 
     pub fn recording(&self) -> Option<RecordingJson> {
@@ -855,6 +987,7 @@ impl Recorder {
                 self.input_event("renamed", &key);
             }
             InputEvent::ArmedChanged { key, .. } => self.input_event("armed", &key),
+            InputEvent::ThruChanged { key, .. } => self.input_event("thru", &key),
         }
     }
 
@@ -922,6 +1055,7 @@ impl Recorder {
         key: &str,
         name: Option<Option<String>>,
         armed: Option<bool>,
+        thru: Option<bool>,
     ) -> Result<InputJson, ApiError> {
         self.check_live()?;
         if self.inputs.get(key).is_none() {
@@ -941,6 +1075,11 @@ impl Recorder {
         }
         if let Some(a) = armed {
             self.set_armed(key, a)?;
+        }
+        // Pass-through can be switched in show mode and during a take (SPECIFICATION.md 3.4).
+        if let Some(t) = thru {
+            self.engine.set_thru(key, t).map_err(engine_error)?;
+            self.inputs.set_thru(key, t)?;
         }
         self.input(key)
             .ok_or_else(|| ApiError::not_found(format!("there is no input {key}")))
@@ -992,8 +1131,9 @@ impl Recorder {
         };
         let engine = self.engine.clone();
         let (tid, tname) = (id.clone(), name.clone());
+        let spec = lock(&self.ring_cfg).spec();
         let start_index = tokio::task::spawn_blocking(move || {
-            engine.start_take(tid, &tname)?;
+            engine.start_take_with(tid, &tname, spec)?;
             Ok::<u64, engine::Error>(
                 engine
                     .status()
@@ -1038,6 +1178,9 @@ impl Recorder {
             sample_rate: 48_000,
             file_format: String::new(),
             duration_frames: None,
+            ring: false,
+            good: false,
+            recovered: false,
             files: Vec::new(),
         });
         self.publish(json!({"type": "recording", "recording": null, "take": take}));
@@ -1195,6 +1338,49 @@ impl Recorder {
                 free.to_string(),
             );
         }
+        let ring = self.ring_json();
+        gauge(
+            "ring_enabled",
+            "1 when ring recording is switched on.",
+            "gauge",
+            u8::from(ring.config.on).to_string(),
+        );
+        gauge(
+            "ring_active",
+            "1 while a ring take is running.",
+            "gauge",
+            u8::from(ring.status.active).to_string(),
+        );
+        gauge(
+            "ring_window_seconds",
+            "Audio held by the ring window (all ring takes), in seconds.",
+            "gauge",
+            format!("{}", ring.status.window_frames as f64 / 48_000.0),
+        );
+        gauge(
+            "ring_window_bytes",
+            "Bytes of the files of the ring window.",
+            "gauge",
+            ring.status.window_bytes.to_string(),
+        );
+        gauge(
+            "ring_segments",
+            "Segments in the ring window.",
+            "gauge",
+            ring.status.segments.to_string(),
+        );
+        gauge(
+            "ring_pruned_segments_total",
+            "Segments deleted by ring recording since the process started.",
+            "counter",
+            ring.status.pruned_segments.to_string(),
+        );
+        gauge(
+            "ring_limit_exceeded",
+            "1 when the window is over its limit and nothing deletable is left.",
+            "gauge",
+            u8::from(ring.status.limit_exceeded).to_string(),
+        );
         gauge(
             "websocket_clients",
             "Connected WebSocket clients.",
@@ -1252,6 +1438,28 @@ impl Recorder {
                 "Frames the writer thread picked up too late.",
                 &|s| s.overrun_frames,
             );
+            family(
+                "thru_frames_total",
+                "Frames written to the pass-through output flow per input.",
+                &|s| s.thru_frames,
+            );
+            family(
+                "thru_errors_total",
+                "Errors of the pass-through output per input.",
+                &|s| s.thru_errors,
+            );
+            let _ = writeln!(
+                out,
+                "# HELP mxl_recorder_thru_active 1 while the pass-through output is written.\n# TYPE mxl_recorder_thru_active gauge"
+            );
+            for s in &live {
+                let _ = writeln!(
+                    out,
+                    "mxl_recorder_thru_active{{input=\"{}\"}} {}",
+                    s.slot,
+                    u8::from(s.thru_active)
+                );
+            }
             let _ = writeln!(
                 out,
                 "# HELP mxl_recorder_errors_total Errors per input and cause.\n# TYPE mxl_recorder_errors_total counter"
@@ -1298,6 +1506,10 @@ impl Recorder {
         }
         *lock(&self.status) = Arc::new(self.engine.status());
         self.announce_state_changes();
+        let changes = self.engine.ring_changes();
+        if self.ring_seen.swap(changes, Ordering::Relaxed) != changes {
+            self.publish(json!({"type": "ring", "event": "segment", "ring": self.ring_json()}));
+        }
         if tick.is_multiple_of(STATUS_SEND_EVERY) && self.events.receiver_count() > 0 {
             let live: serde_json::Map<String, Value> = self
                 .inputs
@@ -1305,10 +1517,14 @@ impl Recorder {
                 .iter()
                 .filter_map(|v| {
                     let j = self.input_json(v);
-                    j.live.map(|l| (v.key.clone(), json!({"live": l})))
+                    j.live
+                        .map(|l| (v.key.clone(), json!({"live": l, "thruLive": j.thru_live})))
                 })
                 .collect();
-            self.publish(json!({"type": "status", "status": self.status_json(), "inputs": live}));
+            self.publish(json!({
+                "type": "status", "status": self.status_json(), "inputs": live,
+                "ring": self.ring_json().status,
+            }));
         }
     }
 

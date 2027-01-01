@@ -502,6 +502,9 @@ mod tests {
             sample_rate: 48_000,
             file_format: "wav-float32-mono".into(),
             duration_frames: None,
+            ring: false,
+            good: false,
+            recovered: false,
             files,
         }
     }

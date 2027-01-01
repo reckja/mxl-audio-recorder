@@ -15,6 +15,7 @@ use super::reader::SlotRt;
 #[cfg(test)]
 use super::wav;
 use super::wav::{WavMeta, WavWriter};
+use super::window::{self, FileEntry, Limit, RingShared, RingSpec, Seg, BYTES_PER_FRAME};
 use super::{Error, TakeFile, TakeId, TakeSummary};
 
 /// Frames per copy out of the ring.
@@ -38,6 +39,8 @@ pub struct TakeRequest {
     pub dir: PathBuf,
     pub start_index: u64,
     pub unix_seconds: u64,
+    /// Ring recording: the rules and the resolved segment length in frames.
+    pub ring: Option<(RingSpec, u64)>,
 }
 
 pub enum Command {
@@ -75,6 +78,19 @@ struct SlotState {
 struct Active {
     req: TakeRequest,
     slots: HashMap<String, SlotState>,
+    ring: RingLive,
+}
+
+/// What the writer knows of the ring window between two evaluations.
+#[derive(Default)]
+struct RingLive {
+    /// Window without the running segment, as of the last evaluation.
+    base_frames: u64,
+    base_bytes: u64,
+    /// Number of the running segment and the channels written into it.
+    cur_k: u64,
+    channels: u64,
+    segments: u64,
 }
 
 pub fn file_name(slot: &str, channel: usize, part: u32) -> String {
@@ -164,10 +180,13 @@ pub struct Writer {
     active: Option<Active>,
     last_flush: Instant,
     bufs: Vec<f32>,
+    shared: Arc<RingShared>,
 }
 
 /// Write `n` frames from `bufs` (planar, stride CHUNK) to all channel files of the
-/// slot, continuing in a new part when the size limit is reached.
+/// slot, continuing in a new part when the size limit or (ring recording) a segment
+/// boundary is reached. The new part begins at the next sample: nothing is lost or written
+/// twice. Returns `true` when a new part was opened.
 fn write_chunk(
     cfg: &WriterConfig,
     bufs: &[f32],
@@ -175,31 +194,178 @@ fn write_chunk(
     req: &TakeRequest,
     slot: &WriterSlot,
     state: &mut SlotState,
-) -> std::io::Result<()> {
+) -> std::io::Result<bool> {
     let mut off = 0;
+    let mut rotated = false;
     while off < n {
         let Some(rec) = state.rec.as_mut() else {
-            return Ok(());
+            return Ok(rotated);
         };
-        let rem = rec.writers[0].remaining_frames() as usize;
-        if rem == 0 {
-            let next_start = state.tail + off as u64;
+        let idx = state.tail + off as u64;
+        let mut cap = rec.writers[0].remaining_frames() as usize;
+        let mut rotate = cap == 0;
+        if let Some((_, seg)) = req.ring {
+            let since = idx.saturating_sub(req.start_index);
+            if rec.part_frames > 0 && idx > req.start_index && since.is_multiple_of(seg) {
+                rotate = true;
+            } else {
+                cap = cap.min((seg - since % seg) as usize);
+            }
+        }
+        if rotate {
             if let Some(rec) = state.rec.take() {
                 rec.close(&slot.key, &mut state.files)?;
             }
             let part = state.next_part;
             state.next_part += 1;
-            state.rec = Some(open_part(&req.dir, slot, req, part, next_start, cfg)?);
+            state.rec = Some(open_part(&req.dir, slot, req, part, idx, cfg)?);
+            rotated = true;
             continue;
         }
-        let m = (n - off).min(rem);
+        let m = (n - off).min(cap);
         for (c, w) in rec.writers.iter_mut().enumerate() {
             w.write(&bufs[c * CHUNK + off..c * CHUNK + off + m])?;
         }
         rec.part_frames += m as u64;
         off += m;
     }
-    Ok(())
+    Ok(rotated)
+}
+
+/// Evaluate the ring window: what the library holds of ring takes plus this take, delete
+/// the oldest whole segments that do not fit (SPECIFICATION.md 3.1), publish the status.
+fn evaluate_ring(st: &mut Active, shared: &RingShared) {
+    let Some((spec, seg)) = st.req.ring else {
+        return;
+    };
+    let Some(lib) = st.req.dir.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let id = st.req.id.as_str().to_string();
+    let take_start = st.req.start_index;
+    // Files of this take: closed ones and the parts that are open.
+    let mut files: Vec<FileEntry> = Vec::new();
+    let mut open_min_k = u64::MAX;
+    let mut cur_k = 0;
+    let mut channels = 0u64;
+    for state in st.slots.values() {
+        for f in &state.files {
+            files.push(FileEntry {
+                file: f.file.clone(),
+                start_index: f.start_index,
+                frames: f.frames,
+            });
+        }
+        if let Some(rec) = &state.rec {
+            let k = window::segment_of(rec.part_start, take_start, seg);
+            open_min_k = open_min_k.min(k);
+            cur_k = cur_k.max(k);
+            channels += rec.writers.len() as u64;
+            for w in &rec.writers {
+                files.push(FileEntry {
+                    file: w
+                        .path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    start_index: rec.part_start,
+                    frames: w.frames(),
+                });
+            }
+        }
+    }
+    let mut segs: Vec<Seg> = window::segments_of(
+        &id,
+        take_start,
+        seg,
+        &files,
+        &st.req.dir,
+        |k| k < open_min_k,
+        false,
+    );
+    let mut others = window::ring_takes(&lib, Some(&id));
+    for t in &others {
+        segs.extend(t.segments(spec.protect));
+    }
+    let running = segs
+        .iter()
+        .find(|s| s.take == id && s.k == cur_k)
+        .map(|s| (s.frames, s.bytes))
+        .unwrap_or((0, 0));
+    let reserve = match spec.limit {
+        Limit::Frames(_) => seg.saturating_sub(running.0),
+        Limit::Bytes(_) => (seg * BYTES_PER_FRAME * channels.max(1)).saturating_sub(running.1),
+    };
+    let plan = window::select_prune(&segs, spec.limit, reserve);
+    let mut pruned_segments = 0;
+    let mut pruned_takes = 0;
+    for (take, k) in &plan.delete {
+        if *take == id {
+            for state in st.slots.values_mut() {
+                state.files.retain(|f| {
+                    let hit = window::segment_of(f.start_index, take_start, seg) == *k;
+                    if hit {
+                        let _ = std::fs::remove_file(st.req.dir.join(&f.file));
+                    }
+                    !hit
+                });
+            }
+        } else if let Some(t) = others.iter_mut().find(|t| t.id == *take) {
+            match window::delete_segment(t, *k) {
+                Ok(removed) => {
+                    pruned_takes += u64::from(removed);
+                    t.files.retain(|f| {
+                        window::segment_of(f.start_index, t.start_index, t.segment_frames) != *k
+                    });
+                }
+                Err(e) => {
+                    eprintln!("arec: ring: deleting segment {k} of take {take} failed: {e}");
+                    continue;
+                }
+            }
+        }
+        pruned_segments += 1;
+    }
+    let gone = |s: &Seg| plan.delete.iter().any(|(t, k)| *t == s.take && *k == s.k);
+    let kept: Vec<&Seg> = segs.iter().filter(|s| !gone(s)).collect();
+    let base = kept.iter().filter(|s| !(s.take == id && s.k >= cur_k));
+    st.ring = RingLive {
+        base_frames: base.clone().map(|s| s.frames).sum(),
+        base_bytes: base.map(|s| s.bytes).sum(),
+        cur_k,
+        channels,
+        segments: kept.len() as u64,
+    };
+    shared.update(|s| {
+        s.active = true;
+        s.take = Some(id.clone());
+        s.segment_frames = seg;
+        s.pruned_segments += pruned_segments;
+        s.pruned_takes += pruned_takes;
+        s.limit_exceeded = plan.exceeded;
+    });
+    publish_live(st, shared);
+    shared.changes.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Window size including the part of the running segment written so far.
+fn publish_live(st: &Active, shared: &RingShared) {
+    let Some((_, seg)) = st.req.ring else {
+        return;
+    };
+    let tail = st.slots.values().map(|s| s.tail).max().unwrap_or(0);
+    let open = tail
+        .saturating_sub(window::segment_start(
+            st.req.start_index,
+            st.ring.cur_k,
+            seg,
+        ))
+        .min(seg);
+    shared.update(|s| {
+        s.window_frames = st.ring.base_frames + open;
+        s.window_bytes = st.ring.base_bytes + open * BYTES_PER_FRAME * st.ring.channels;
+        s.segments = st.ring.segments;
+    });
 }
 
 /// Copy frames from the ring to the files until `tail` reaches the head (or `until`).
@@ -210,17 +376,18 @@ fn drain(
     st: &mut Active,
     slot: &WriterSlot,
     until: Option<u64>,
+    shared: &RingShared,
 ) {
     let ring = &slot.rt.ring;
     let cap = ring.capacity() as u64;
     if bufs.len() < slot.channels * CHUNK {
         bufs.resize(slot.channels * CHUNK, 0.0);
     }
-    let Active { req, slots } = st;
-    let Some(state) = slots.get_mut(&slot.key) else {
-        return;
-    };
     loop {
+        let Active { req, slots, .. } = &mut *st;
+        let Some(state) = slots.get_mut(&slot.key) else {
+            return;
+        };
         if state.rec.is_none() {
             return;
         }
@@ -249,30 +416,41 @@ fn drain(
                 .overrun_frames
                 .fetch_add(lost as u64, Ordering::Relaxed);
         }
-        if let Err(e) = write_chunk(cfg, bufs, n, req, slot, state) {
-            note_error(&slot.rt, format!("write: {e}"));
-            state.failed = true;
-            if let Some(rec) = state.rec.take() {
-                let _ = rec.close(&slot.key, &mut state.files);
+        let rotated = match write_chunk(cfg, bufs, n, req, slot, state) {
+            Ok(r) => r,
+            Err(e) => {
+                note_error(&slot.rt, format!("write: {e}"));
+                state.failed = true;
+                if let Some(rec) = state.rec.take() {
+                    let _ = rec.close(&slot.key, &mut state.files);
+                }
+                return;
             }
-            return;
-        }
+        };
         state.tail += n as u64;
         state.written += n as u64;
         slot.rt
             .recorded_frames
             .store(state.written, Ordering::Relaxed);
+        if rotated {
+            evaluate_ring(st, shared);
+        }
     }
 }
 
 impl Writer {
-    pub fn new(cfg: WriterConfig, slots: Arc<Mutex<Vec<WriterSlot>>>) -> Self {
+    pub fn new(
+        cfg: WriterConfig,
+        slots: Arc<Mutex<Vec<WriterSlot>>>,
+        shared: Arc<RingShared>,
+    ) -> Self {
         Self {
             cfg,
             slots,
             active: None,
             last_flush: Instant::now(),
             bufs: Vec::new(),
+            shared,
         }
     }
 
@@ -309,6 +487,7 @@ impl Writer {
         let mut st = Active {
             req,
             slots: HashMap::new(),
+            ring: RingLive::default(),
         };
         for slot in self
             .slot_list()
@@ -327,6 +506,9 @@ impl Writer {
             }
         }
         self.last_flush = Instant::now();
+        if st.req.ring.is_some() {
+            evaluate_ring(&mut st, &self.shared);
+        }
         self.active = Some(st);
         Ok(())
     }
@@ -359,10 +541,10 @@ impl Writer {
                     }
                 }
             } else if !armed && recording {
-                close_slot(&self.cfg, &mut self.bufs, &mut st, slot);
+                close_slot(&self.cfg, &mut self.bufs, &mut st, slot, &self.shared);
             }
             if st.slots.get(&slot.key).is_some_and(|s| s.rec.is_some()) {
-                drain(&self.cfg, &mut self.bufs, &mut st, slot, None);
+                drain(&self.cfg, &mut self.bufs, &mut st, slot, None, &self.shared);
                 if flush_due {
                     if let Some(rec) = st.slots.get_mut(&slot.key).and_then(|s| s.rec.as_mut()) {
                         for w in &mut rec.writers {
@@ -379,6 +561,9 @@ impl Writer {
         if flush_due {
             self.last_flush = Instant::now();
         }
+        if st.req.ring.is_some() {
+            publish_live(&st, &self.shared);
+        }
         self.active = Some(st);
     }
 
@@ -388,7 +573,7 @@ impl Writer {
         };
         for slot in self.slot_list() {
             if st.slots.get(&slot.key).is_some_and(|s| s.rec.is_some()) {
-                close_slot(&self.cfg, &mut self.bufs, &mut st, &slot);
+                close_slot(&self.cfg, &mut self.bufs, &mut st, &slot, &self.shared);
             }
         }
         // Slots removed during the take may still hold open files.
@@ -396,6 +581,10 @@ impl Writer {
             if let Some(rec) = s.rec.take() {
                 let _ = rec.close(k, &mut s.files);
             }
+        }
+        if st.req.ring.is_some() {
+            publish_live(&st, &self.shared);
+            self.shared.update(|s| s.active = false);
         }
         let mut files = Vec::new();
         for (_, s) in st.slots.drain() {
@@ -451,9 +640,15 @@ fn begin_slot(
 }
 
 /// Drain to the current head and close the slot's files.
-fn close_slot(cfg: &WriterConfig, bufs: &mut Vec<f32>, st: &mut Active, slot: &WriterSlot) {
+fn close_slot(
+    cfg: &WriterConfig,
+    bufs: &mut Vec<f32>,
+    st: &mut Active,
+    slot: &WriterSlot,
+    shared: &RingShared,
+) {
     let head = slot.rt.ring.head();
-    drain(cfg, bufs, st, slot, Some(head));
+    drain(cfg, bufs, st, slot, Some(head), shared);
     if let Some(state) = st.slots.get_mut(&slot.key) {
         if let Some(rec) = state.rec.take() {
             if let Err(e) = rec.close(&slot.key, &mut state.files) {
@@ -502,8 +697,10 @@ mod tests {
                 dir: dir.to_path_buf(),
                 start_index: at,
                 unix_seconds: 0,
+                ring: None,
             },
             slots: HashMap::new(),
+            ring: RingLive::default(),
         };
         begin_slot(cfg, &mut st, slot, true).unwrap();
         st
@@ -522,7 +719,7 @@ mod tests {
         // The producer runs 4800 frames ahead of a ring of 2048: the oldest are gone.
         feed(&s.rt, base, 4800);
         let mut bufs = Vec::new();
-        drain(&cfg, &mut bufs, &mut st, &s, None);
+        drain(&cfg, &mut bufs, &mut st, &s, None, &RingShared::default());
         let lost = s.rt.overrun_frames.load(Ordering::Relaxed);
         assert_eq!(lost, 4800 - 2048);
         let state = st.slots.get_mut("s").unwrap();
@@ -555,7 +752,7 @@ mod tests {
         std::fs::remove_dir_all(dir.path()).unwrap();
         feed(&s.rt, 0, 1920);
         let mut bufs = Vec::new();
-        drain(&cfg, &mut bufs, &mut st, &s, None);
+        drain(&cfg, &mut bufs, &mut st, &s, None, &RingShared::default());
         assert!(st.slots["s"].failed);
         assert_eq!(s.rt.write_errors.load(Ordering::Relaxed), 1);
         assert!(s

@@ -227,6 +227,8 @@ pub struct SlotView {
     pub name_user_set: bool,
     /// Armed for recording. Persisted; the control layer passes it to the engine.
     pub armed: bool,
+    /// Pass-through (SPECIFICATION.md 3.4): the input goes to the output flow while armed.
+    pub thru: bool,
     pub connection: Connection,
 }
 
@@ -239,12 +241,14 @@ pub enum InputEvent {
     Disconnected { key: String },
     NameChanged { key: String, name: Option<String> },
     ArmedChanged { key: String, armed: bool },
+    ThruChanged { key: String, thru: bool },
 }
 
 struct Slot {
     name: Option<String>,
     name_user_set: bool,
     armed: bool,
+    thru: bool,
     conn: Connection,
 }
 
@@ -300,6 +304,7 @@ impl Inputs {
                         name: s.name,
                         name_user_set: s.name_user_set,
                         armed: s.armed,
+                        thru: s.thru,
                         conn: Connection::Disconnected,
                     },
                 )
@@ -341,6 +346,7 @@ impl Inputs {
                     name: s.name.clone(),
                     name_user_set: s.name_user_set,
                     armed: s.armed,
+                    thru: s.thru,
                 })
                 .collect(),
         };
@@ -384,6 +390,7 @@ impl Inputs {
             name: None,
             name_user_set: false,
             armed: false,
+            thru: true,
             conn: Connection::Disconnected,
         };
         let v = view(number, &slot);
@@ -464,6 +471,28 @@ impl Inputs {
         self.emit(InputEvent::ArmedChanged {
             key: key.into(),
             armed,
+        });
+        Ok(true)
+    }
+
+    /// Switch pass-through (SPECIFICATION.md 3.4) on or off. Persisted; the engine is told
+    /// by the control layer. `Ok(false)` when nothing changed.
+    pub fn set_thru(&self, key: &str, thru: bool) -> Result<bool, InputError> {
+        let n = slot_number(key).ok_or_else(|| InputError::UnknownSlot(key.into()))?;
+        let mut st = lock(&self.state);
+        let slot = st
+            .slots
+            .get_mut(&n)
+            .ok_or_else(|| InputError::UnknownSlot(key.into()))?;
+        if slot.thru == thru {
+            return Ok(false);
+        }
+        slot.thru = thru;
+        self.persist(&st);
+        drop(st);
+        self.emit(InputEvent::ThruChanged {
+            key: key.into(),
+            thru,
         });
         Ok(true)
     }
@@ -708,6 +737,7 @@ fn view(n: u32, s: &Slot) -> SlotView {
         name: s.name.clone(),
         name_user_set: s.name_user_set,
         armed: s.armed,
+        thru: s.thru,
         connection: s.conn.clone(),
     }
 }

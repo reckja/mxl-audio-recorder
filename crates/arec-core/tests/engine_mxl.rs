@@ -142,7 +142,7 @@ fn start_flow(lib: &std::path::Path) -> Flow {
         while !stop2.load(Ordering::Relaxed) {
             let head = n * BLOCK;
             clock.sleep_until_ns(time_of(head));
-            let mut access = writer.open_samples(head, BLOCK as usize).expect("open");
+            let mut access = writer.open_samples(head - 1, BLOCK as usize).expect("open");
             for c in 0..CHANNELS {
                 let (a, b) = access.channel_data_mut(c).unwrap();
                 for (i, dst) in (head - BLOCK..).zip(
@@ -273,4 +273,100 @@ fn the_reader_step_does_not_allocate_with_libmxl() {
     );
     assert!(rt.ring.head() > 0);
     assert_eq!(rt.gap_frames.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn passes_a_real_mxl_flow_through_to_the_output_domain_sample_exactly() {
+    use arec_core::engine::libmxl::{MxlFactory, MxlSinkFactory};
+    use arec_core::engine::source::SourceFactory;
+
+    let Some(lib) = lib_dir() else { return };
+    let mut flow = start_flow(&lib);
+    let (api, domain_id, flow_id) = (flow.api.clone(), flow.domain_id, flow.flow_id);
+    let root = flow.root.path().to_path_buf();
+    let out_dir = root.join("arec-out");
+    let engine = Engine::with_mxl(
+        EngineConfig::new(root.join("library")),
+        api.clone(),
+        root.clone(),
+    );
+    engine.set_sink_factory(Some(Arc::new(MxlSinkFactory::new(
+        api.clone(),
+        out_dir.clone(),
+        None,
+        "aRec test".into(),
+        200_000_000,
+    ))));
+    engine.attach("mic", domain_id, flow_id).expect("attach");
+    // On by default, but only while armed.
+    engine.set_armed("mic", true).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let st = engine.status();
+    let slot = &st.slots[0];
+    assert!(slot.thru_active, "{slot:?}");
+    assert_eq!(slot.thru_errors, 0, "{slot:?}");
+    let (out_domain, out_flow) = slot.thru_flow.expect("output flow");
+    assert_ne!(out_domain, domain_id);
+    assert!(out_dir.join("domain_def.json").exists());
+
+    // Read the output flow like any other receiver would (the scan path holds both domains).
+    let factory = MxlFactory::new(api, root);
+    let mut src = factory
+        .open(out_domain, out_flow)
+        .expect("open output flow");
+    assert_eq!(src.info().channels, CHANNELS);
+    let start = index_at(TaiClock.now_ns()) - 7_000;
+    let count = 3_000;
+    let mut buf = vec![0.0f32; CHANNELS * count];
+    src.read(start, count, &mut buf, count)
+        .expect("read output");
+    for c in 0..CHANNELS {
+        for k in 0..count {
+            assert_eq!(
+                buf[c * count + k],
+                sample(c, start + k as u64),
+                "ch {c} frame {k}"
+            );
+        }
+    }
+    // The switch turns the output off.
+    engine.set_thru("mic", false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let frames = engine.status().slots[0].thru_frames;
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(engine.status().slots[0].thru_frames, frames);
+    flow.finish();
+    engine.shutdown();
+}
+
+/// The sine of the other tests repeats every 48 samples and would hide a shift of a whole
+/// number of periods. A ramp does not: libmxl names a range by the index of its last
+/// sample, so `[start, start + count)` is the range ending at `start + count - 1`. The
+/// output flow and the reader must agree on that, sample for sample.
+#[test]
+fn output_flow_and_reader_agree_on_the_sample_index() {
+    use arec_core::engine::libmxl::{MxlFactory, MxlSinkFactory};
+    use arec_core::engine::source::SourceFactory;
+    use arec_core::engine::SinkFactory;
+
+    let Some(lib) = lib_dir() else { return };
+    let api = libmxl::load(Some(&lib)).expect("load libmxl");
+    let root = tempfile::tempdir().unwrap();
+    let out_dir = root.path().join("out");
+    let sinks = MxlSinkFactory::new(api.clone(), out_dir, None, "aRec test".into(), 200_000_000);
+    let mut opened = sinks.open("in-1", 2, "Ramp").expect("open output");
+    let head = index_at(TaiClock.now_ns());
+    let n = 960usize;
+    let mut data = vec![0.0f32; 2 * n];
+    for k in 0..n {
+        data[k] = k as f32 + 1.0;
+        data[n + k] = -data[k];
+    }
+    opened.sink.write(head, n, &data, n).expect("write");
+    let mut src = MxlFactory::new(api, root.path().to_path_buf())
+        .open(opened.domain_id, opened.flow_id)
+        .expect("open for reading");
+    let mut back = vec![0.0f32; 2 * n];
+    src.read(head - n as u64, n, &mut back, n).expect("read");
+    assert_eq!(back, data);
 }

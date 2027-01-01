@@ -32,8 +32,8 @@ keinen Milestone.
 | 9 | Timeline/Timecode | LTC-Receiver | offen |
 | 10 | WebRTC | Mithören (Opus, MediaMTX, WHEP), Abhörmischung pro Sitzung (nur Kanalwahl), Downmix ab 3.0 nach BS.775 mit Preset-Format und `/downmix`-API, weicher Limiter nur im Hörzweig (8.1); Anzeige-Verzögerung Automatisch/An/Aus (8.1.1) | Backend umgesetzt (Abschnitt "Milestone 10, Stand"): Hörsitzungen, Downmix-Preset und `/downmix`-API, RTSP-Publish, WHEP-Proxy, eingebauter MediaMTX, Metriken. Offen: Oberfläche, Anzeige-Verzögerung (8.1.1), Hören aufgenommener Dateien, Ambisonics-Downmix |
 | 11 | Export und Projekt | BWF/RF64 Mehrkanal; Projekt als JSON plus Audio-ZIP, Import; Export-Dialog (Marker bis Marker, mehrere Abschnitte, Kopie, 9.1); Export während der Aufnahme im Edit-Mode, gedrosselt (9.2); Ambisonics-Name im iXML | offen |
-| 12 | Ringaufnahme | Segmente, Zeit-/Speicherlimit, Schutz guter Takes, Anzeige | offen |
-| 13 | Modi | Edit-Modus / Show-Modus (Sperren für Ringaufnahme, Marker löschen, Format, Bearbeiten während der Aufnahme, Export, Lernen); Durchschleifen pro Spur bedienbar im Show-Modus (3.4) | offen |
+| 12 | Ringaufnahme | Segmente, Zeit-/Speicherlimit, Schutz guter Takes, Anzeige | Backend umgesetzt (Abschnitt "Milestone 12 und 13, Stand"): Engine, API, WebSocket, Persistenz, Metriken-Vorschlag. Offen: Web-UI-Anbindung, Schutz durch Marker/Auswahl (`TODO_`, Marker ab Milestone 5) |
+| 13 | Modi | Edit-Modus / Show-Modus (Sperren für Ringaufnahme, Marker löschen, Format, Bearbeiten während der Aufnahme, Export, Lernen); Durchschleifen pro Spur bedienbar im Show-Modus (3.4) | teilweise: Sperre der Ringaufnahme-Einstellung und bedienbares Durchschleifen umgesetzt (Abschnitt "Milestone 12 und 13, Stand"); die übrigen Sperren offen |
 | 14 | Lernen | Lernen für beliebige Funktionen, Liste, Doppelbelegung, JSON Export/Import, Web MIDI (6.7) | offen |
 | 15 | Oberfläche und Handbuch | Sprache Deutsch/Englisch, Hell/Dunkel/System, Handbuch (Markdown, zweisprachig, neues Fenster), Tastaturdialog ohne Überlagerung, Ringaufnahme-Dialog (13.1) | offen |
 | 16 | Anzeigen | CPU/RAM (Prozess, System) und Füllstand des Schreibpuffers (8.3), Durchschleifen (3.4), Anzeige-Verzögerung beim Mithören (8.1.1) | offen |
@@ -193,6 +193,38 @@ Bekannter Fehler im Plan-Bestand: die Dateien enthielten vor diesem Stand doppel
 Milestones 1 und 2 (Kopf, Milestone-Tabelle, V-Tabelle); sie sind hier bereinigt, Aussagen zu V3 bis V6 stammen
 unverändert aus Milestone 2.
 
+
+## Milestone 12 und 13, Stand (Ringaufnahme, Durchschleifen; Backend)
+
+Branch `feat-ring`, ohne `web/`. Die Spezifikation (3.1, 3.4, 11, 12.1 bis 12.5) wurde vor dem Code
+geändert; alles Neue dort ist Vorschlag.
+
+- `engine/window.rs`: reine Entscheidung (`select_prune`) über Segmente nach Zeit oder Bytes, Lesen der
+  Ring-Takes aus den Manifesten, Löschen eines Segments, Wiederherstellung nach Absturz
+  (`recover_ring_takes`), gemeinsame Sperre für `take.json`. `engine/writer.rs`: Segmentgrenzen auf dem
+  Sample-Raster `Startindex + k * Segmentlänge` (nahtlos, gleiche Fortsetzung wie bei 4 GiB), Bewertung
+  und Löschen beim Öffnen eines Segments im Writer-Thread. `ring.rs`: Einstellung, `ring.json`, Sichten.
+  `control.rs`/`api.rs`: `GET/PUT /ring`, `PATCH /takes/{id}`, `ring` in `state`, `status` und als
+  eigene WebSocket-Nachricht, Metriken.
+- `engine/thru.rs`: Durchschleifen in einem eigenen Thread je verbundenem Eingang (liest den Ring wie der
+  Writer, Lese-Thread unberührt). `engine/libmxl.rs`: Ausgangs-Domain (`ensure_output_domain`) und
+  `MxlSinkFactory`. `thru` je Eingang in API, Persistenz, WebSocket und Metriken.
+- Tests: `engine/window.rs`, `engine/tests.rs` (Ring, Durchschleifen mit Attrappen), `api_tests.rs`,
+  `tests/engine_mxl.rs` (echtes libmxl: Durchschleifen, Index-Konvention; nur mit `MXL_LIB_PATH`).
+
+Annahmen und Abweichungen:
+
+| Nr. | Thema | Annahme |
+|---|---|---|
+| R1 | Schutz | Spec 3.1 sagt "als gut markierte Takes". Den Take-Status gibt es erst in Milestone 5; bis dahin `good` je Take (`PATCH /takes/{id}`, Vorschlag). Schutz durch Marker oder Auswahl: `TODO_`. Gemischte Takes (5.1): `TODO_` |
+| R2 | Fenster | Das Fenster zählt alle Ring-Takes der Bibliothek, wie im Prototyp (`ring_tick`); das Limit gilt so über Takes hinweg. Nicht-Ring-Takes zählen nie |
+| R3 | Segmentlänge | wie der Prototyp: `min(600 s, max(5 s, Limit/3))`, nie über dem Limit; Speicherlimit: aus den beim Start scharfen Kanälen |
+| R4 | Einstellung gilt beim Start | Änderungen während eines Takes sind gesperrt (409), wie im Prototyp |
+| R5 | Löschen im Writer-Thread | Löschen grosser Dateien läuft im Writer-Thread (nicht im Audio-Thread); ein langsames Dateisystem kostet Ringpuffer-Reserve (2,7 s). Messung auf der Plattform: `TODO_` |
+| R6 | Absturz | Nur Ring-Takes werden beim Start wiederhergestellt; andere unvollständige Takes bleiben wie bisher (`TODO_`) |
+| R7 | Sender | **Lücke: kein NMOS-Sender je Spur.** Der MXL-Ausgangs-Flow wird geschrieben, aber nicht als IS-04 Source/Flow/Sender registriert und nicht per IS-05 steuerbar. Offen: Lebensdauer bei wechselnder Kanalzahl, Label, `master_enable` (soll den Schalter `thru` spiegeln), Abmeldung beim Entfernen. Vorlage: `outputs.rs` und `nmos.rs` im Audio Mixer |
+| R8 | Abspielen | "Beim Abspielen kommt das Aufgenommene" braucht den Player (Milestones 7 bis 9), nicht umgesetzt |
+| R9 | Index-Konvention | libmxl benennt einen Bereich mit dem Index seines letzten Samples. Der bisherige Lese-Pfad (`MxlSource::read`) übergab `start`; aufgenommene Samples lagen damit 479 Samples vor ihrem Index. Korrigiert, mit Rampen-Test gesichert; die Test-Erzeuger (`engine_mxl.rs`, `e2e_mxl.rs`) schrieben mit derselben Verschiebung (periodisches Signal, von 479 mod 48 unbemerkt bei ganzen Blöcken) und sind angepasst. Der Mixer nutzt dieselbe Konvention im Quelltext (`[head - count, head)`): prüfen |
 ## Milestone 10, Stand (Backend, Mithören)
 
 Umgesetzt im Branch `feat-webrtc` (ohne `web/`). Die Spezifikation (8.1.2, 11, 12.1, 12.2, 12.5) wurde

@@ -108,7 +108,7 @@ fn start_flow(lib: &Path) -> Flow {
         while !stop2.load(Ordering::Relaxed) {
             let head = n * BLOCK;
             clock.sleep_until_ns(time_of(head));
-            let mut access = writer.open_samples(head, BLOCK as usize).expect("open");
+            let mut access = writer.open_samples(head - 1, BLOCK as usize).expect("open");
             for c in 0..CHANNELS {
                 let (a, b) = access.channel_data_mut(c).unwrap();
                 for (i, dst) in (head - BLOCK..).zip(

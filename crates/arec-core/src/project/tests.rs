@@ -51,6 +51,9 @@ fn take(id: &str, start: u64, slots: &[(&str, u64, u64, u64)]) -> TakeJson {
         sample_rate: 48_000,
         file_format: "wav-float32-mono".into(),
         duration_frames: None,
+        ring: false,
+        good: false,
+        recovered: false,
         files,
     }
 }

@@ -17,7 +17,9 @@ pub mod ring;
 pub mod source;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod thru;
 pub mod wav;
+pub mod window;
 mod writer;
 
 use std::collections::HashMap;
@@ -36,6 +38,8 @@ pub use source::{
     check_tai_offset, Clock, FlowInfo, FlowSource, MonotonicClock, OpenError, ReadError,
     SharedClock, SharedFactory, SourceFactory, TaiCheck, TaiClock, SAMPLE_RATE,
 };
+pub use thru::{FlowSink, OpenedSink, SharedSinkFactory, SinkFactory};
+pub use window::{Limit, RingSpec, RingStatus};
 use writer::{Command, TakeRequest, Writer, WriterConfig, WriterSlot};
 
 /// Most channels of all connected slots together (SPECIFICATION 2).
@@ -196,6 +200,15 @@ pub struct SlotStatus {
     pub recorded_frames: u64,
     /// Ring fill seen by the writer, 0.0 to 1.0.
     pub buffer_fill: f32,
+    /// Pass-through switch of the slot (SPECIFICATION.md 3.4).
+    pub thru: bool,
+    /// The output flow is being written now (armed, switch on, flow open).
+    pub thru_active: bool,
+    pub thru_frames: u64,
+    pub thru_errors: u64,
+    /// `(domain id, flow id)` of the output flow once it is open.
+    pub thru_flow: Option<(Uuid, Uuid)>,
+    pub thru_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,18 +335,34 @@ struct Attached {
     rt: Arc<SlotRt>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    thru_thread: Option<JoinHandle<()>>,
+    thru_rt: Arc<thru::ThruRt>,
     name: Arc<Mutex<String>>,
 }
 
 struct SlotEntry {
     armed: Arc<AtomicBool>,
+    /// Pass-through switch, on by default (SPECIFICATION.md 3.4).
+    thru: Arc<AtomicBool>,
     attached: Option<Attached>,
+}
+
+impl SlotEntry {
+    fn new() -> Self {
+        Self {
+            armed: Arc::new(AtomicBool::new(false)),
+            thru: Arc::new(AtomicBool::new(true)),
+            attached: None,
+        }
+    }
 }
 
 struct CurrentTake {
     status: TakeStatus,
     dir: PathBuf,
     unix_seconds: u64,
+    /// Segment length in frames when the take is a ring take.
+    ring_segment: Option<u64>,
 }
 
 struct Inner {
@@ -348,7 +377,9 @@ pub struct Engine {
     inner: Mutex<Inner>,
     writer_slots: Arc<Mutex<Vec<WriterSlot>>>,
     tx: Sender<Command>,
+    ring_shared: Arc<window::RingShared>,
     writer_thread: Mutex<Option<JoinHandle<()>>>,
+    sinks: Mutex<Option<SharedSinkFactory>>,
     rt_report: Arc<RealtimeReport>,
 }
 
@@ -365,12 +396,14 @@ impl Engine {
     pub fn new(cfg: EngineConfig, factory: SharedFactory, clock: SharedClock) -> Self {
         let writer_slots = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = channel();
+        let ring_shared = Arc::new(window::RingShared::default());
         let w = Writer::new(
             WriterConfig {
                 max_file_bytes: cfg.max_file_bytes,
                 flush_interval: cfg.flush_interval,
             },
             writer_slots.clone(),
+            ring_shared.clone(),
         );
         let thread = std::thread::Builder::new()
             .name("arec-writer".into())
@@ -386,7 +419,9 @@ impl Engine {
             }),
             writer_slots,
             tx,
+            ring_shared,
             writer_thread: Mutex::new(Some(thread)),
+            sinks: Mutex::new(None),
             rt_report: Arc::new(RealtimeReport::default()),
         }
     }
@@ -484,19 +519,40 @@ impl Engine {
             .clone()
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| slot_key.to_string());
+        let name = Arc::new(Mutex::new(name));
         let entry = inner
             .slots
             .entry(slot_key.to_string())
-            .or_insert_with(|| SlotEntry {
-                armed: Arc::new(AtomicBool::new(false)),
-                attached: None,
-            });
+            .or_insert_with(SlotEntry::new);
+        let thru_rt = Arc::new(thru::ThruRt::default());
+        let thru_job = thru::ThruJob {
+            slot: slot_key.to_string(),
+            label: name.clone(),
+            channels: info.channels,
+            rt: rt.clone(),
+            armed: entry.armed.clone(),
+            thru: entry.thru.clone(),
+            factory: self.sinks.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            state: thru_rt.clone(),
+            stop: stop.clone(),
+        };
+        let thru_thread = std::thread::Builder::new()
+            .name(
+                format!("arec-th-{slot_key}")
+                    .chars()
+                    .take(15)
+                    .collect::<String>(),
+            )
+            .spawn(move || thru::run(thru_job))
+            .map_err(|e| Error::Io(format!("spawn pass-through: {e}")))?;
         entry.attached = Some(Attached {
             info: info.clone(),
             rt,
             stop,
             thread: Some(thread),
-            name: Arc::new(Mutex::new(name)),
+            thru_thread: Some(thru_thread),
+            thru_rt,
+            name,
         });
         self.sync_writer_slots(&inner);
         Ok(info)
@@ -507,6 +563,9 @@ impl Engine {
             if let Some(mut a) = e.attached.take() {
                 a.stop.store(true, Ordering::Relaxed);
                 if let Some(t) = a.thread.take() {
+                    let _ = t.join();
+                }
+                if let Some(t) = a.thru_thread.take() {
                     let _ = t.join();
                 }
             }
@@ -537,12 +596,30 @@ impl Engine {
         let e = inner
             .slots
             .entry(slot_key.to_string())
-            .or_insert_with(|| SlotEntry {
-                armed: Arc::new(AtomicBool::new(false)),
-                attached: None,
-            });
+            .or_insert_with(SlotEntry::new);
         e.armed.store(armed, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Switch pass-through of a slot (SPECIFICATION.md 3.4). It works while the slot is
+    /// armed; the switch is allowed at any time, also during a take (it does not touch the
+    /// recording).
+    pub fn set_thru(&self, slot_key: &str, on: bool) -> Result<(), Error> {
+        if !valid_key(slot_key) {
+            return Err(Error::InvalidKey(slot_key.into()));
+        }
+        let mut inner = self.lock();
+        let e = inner
+            .slots
+            .entry(slot_key.to_string())
+            .or_insert_with(SlotEntry::new);
+        e.thru.store(on, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The factory that opens output flows. Takes effect for slots connected afterwards.
+    pub fn set_sink_factory(&self, f: Option<SharedSinkFactory>) {
+        *self.sinks.lock().unwrap_or_else(|p| p.into_inner()) = f;
     }
 
     /// Is the slot armed (connected or not)? Cheap: no status is built.
@@ -597,16 +674,30 @@ impl Engine {
     /// Start a take: all armed, connected slots record from a common start index into
     /// `<library>/<take-id>/`.
     pub fn start_take(&self, id: TakeId, name: &str) -> Result<(), Error> {
+        self.start_take_with(id, name, None)
+    }
+
+    /// Like [`Engine::start_take`]; with `ring` the take is a ring take (SPECIFICATION.md 3.1):
+    /// it is written in segments and the oldest whole segments are deleted to keep the
+    /// window of all ring takes within the limit.
+    pub fn start_take_with(
+        &self,
+        id: TakeId,
+        name: &str,
+        ring: Option<RingSpec>,
+    ) -> Result<(), Error> {
         let mut inner = self.lock();
         if inner.take.is_some() {
             return Err(Error::AlreadyRecording);
         }
         let mut start = 0u64;
         let mut armed = 0;
+        let mut armed_channels = 0;
         for e in inner.slots.values() {
             if let Some(a) = e.attached.as_ref() {
                 if e.armed.load(Ordering::Relaxed) {
                     armed += 1;
+                    armed_channels += a.info.channels;
                     start = start.max(a.rt.ring.head());
                 }
             }
@@ -628,6 +719,8 @@ impl Engine {
             }
         })?;
         let unix_seconds = unix_now();
+        let ring_run = ring.map(|r| (r, r.resolve_segment_frames(armed_channels)));
+        let ring_segment = ring_run.map(|(_, seg)| seg);
         let (rtx, rrx) = channel();
         self.tx
             .send(Command::Start(
@@ -637,6 +730,7 @@ impl Engine {
                     dir: dir.clone(),
                     start_index: start,
                     unix_seconds,
+                    ring: ring_run,
                 },
                 rtx,
             ))
@@ -648,11 +742,12 @@ impl Engine {
             name: name.to_string(),
             start_index: start,
         };
-        let _ = write_manifest(&dir, &status, unix_seconds, None);
+        let _ = write_manifest(&dir, &status, unix_seconds, ring_segment, None);
         inner.take = Some(CurrentTake {
             status,
             dir,
             unix_seconds,
+            ring_segment,
         });
         Ok(())
     }
@@ -670,7 +765,13 @@ impl Engine {
         let summary = rrx
             .recv_timeout(Duration::from_secs(60))
             .map_err(|_| Error::WriterGone)??;
-        let _ = write_manifest(&cur.dir, &cur.status, cur.unix_seconds, Some(&summary));
+        let _ = write_manifest(
+            &cur.dir,
+            &cur.status,
+            cur.unix_seconds,
+            cur.ring_segment,
+            Some(&summary),
+        );
         Ok(summary)
     }
 
@@ -726,6 +827,12 @@ impl Engine {
                         last_error: a.rt.last_error.lock().ok().and_then(|l| l.clone()),
                         recorded_frames: a.rt.recorded_frames.load(Ordering::Relaxed),
                         buffer_fill: f,
+                        thru: e.thru.load(Ordering::Relaxed),
+                        thru_active: a.thru_rt.active.load(Ordering::Relaxed),
+                        thru_frames: a.thru_rt.frames.load(Ordering::Relaxed),
+                        thru_errors: a.thru_rt.errors.load(Ordering::Relaxed),
+                        thru_flow: a.thru_rt.flow.lock().ok().and_then(|f| *f),
+                        thru_error: a.thru_rt.last_error.lock().ok().and_then(|l| l.clone()),
                     });
                 }
                 None => {
@@ -747,6 +854,12 @@ impl Engine {
                         last_error: None,
                         recorded_frames: 0,
                         buffer_fill: 0.0,
+                        thru: e.thru.load(Ordering::Relaxed),
+                        thru_active: false,
+                        thru_frames: 0,
+                        thru_errors: 0,
+                        thru_flow: None,
+                        thru_error: None,
                     });
                 }
             }
@@ -761,6 +874,16 @@ impl Engine {
             free_bytes: free_bytes(&self.cfg.library_dir),
             realtime: self.realtime_status(),
         }
+    }
+
+    /// State of the ring window (SPECIFICATION.md 3.1).
+    pub fn ring_status(&self) -> RingStatus {
+        self.ring_shared.get()
+    }
+
+    /// Counts every change of the ring window (new segment, deletion); cheap to poll.
+    pub fn ring_changes(&self) -> u64 {
+        self.ring_shared.changes()
     }
 
     pub fn realtime_status(&self) -> RealtimeStatus {
@@ -812,6 +935,7 @@ fn write_manifest(
     dir: &Path,
     take: &TakeStatus,
     unix_seconds: u64,
+    ring_segment: Option<u64>,
     summary: Option<&TakeSummary>,
 ) -> std::io::Result<()> {
     let files: Vec<serde_json::Value> = summary
@@ -827,7 +951,7 @@ fn write_manifest(
                 .collect()
         })
         .unwrap_or_default();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "format_version": 1,
         "id": take.id.as_str(),
         "name": take.name,
@@ -838,9 +962,12 @@ fn write_manifest(
         "complete": summary.is_some(),
         "files": files,
     });
-    let tmp = dir.join(".take.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&body).unwrap_or_default())?;
-    std::fs::rename(&tmp, dir.join("take.json"))
+    if let Some(seg) = ring_segment {
+        body["ring"] = true.into();
+        body["segment_frames"] = seg.into();
+        body["good"] = false.into();
+    }
+    window::write_manifest_value(dir, &body)
 }
 
 /// Free bytes for unprivileged users on the volume of `path`.

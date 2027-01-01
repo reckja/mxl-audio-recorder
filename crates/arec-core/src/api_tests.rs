@@ -787,6 +787,288 @@ async fn a_restart_restores_inputs_names_and_the_armed_state() {
     assert_eq!(second.new_input().await, "in-3");
 }
 
+// ---- ring recording (SPECIFICATION.md 3.1) ----------------------------------------------
+
+#[tokio::test]
+async fn the_ring_setting_has_defaults_is_checked_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Rig::with(dir, loaded()).await;
+    let (st, v) = r.get("/api/v1/ring").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        v["config"],
+        json!({"on": false, "by": "time", "minutes": 240, "gb": 100, "protect": true})
+    );
+    assert_eq!(v["status"]["active"], false);
+    // Partial changes; the rest stays.
+    let (st, v) = r
+        .send(
+            reqwest::Method::PUT,
+            "/api/v1/ring",
+            Some(json!({"on": true, "by": "size", "gb": 7})),
+        )
+        .await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["config"]["minutes"], 240);
+    assert_eq!(v["config"]["gb"], 7);
+    assert_eq!(v["status"]["limitBytes"], 7_000_000_000u64);
+    for bad in [
+        json!({"minutes": 0}),
+        json!({"gb": 0}),
+        json!({"by": "weight"}),
+        json!({"nope": 1}),
+    ] {
+        let (st, e) = r
+            .send(reqwest::Method::PUT, "/api/v1/ring", Some(bad))
+            .await;
+        assert_eq!(st, 400, "{e}");
+        assert_eq!(e["error"]["code"], "invalid_request");
+    }
+    assert_eq!(r.get("/api/v1/ring").await.1["config"]["gb"], 7);
+    // It is in the state and in the file.
+    assert_eq!(r.get("/api/v1/state").await.1["ring"]["config"]["on"], true);
+    let Rig { dir, rec, .. } = r;
+    drop(rec);
+    assert!(dir.path().join("state").join("ring.json").exists());
+    let again = Rig::with(dir, loaded()).await;
+    let (_, v) = again.get("/api/v1/ring").await;
+    assert_eq!(v["config"]["on"], true);
+    assert_eq!(v["config"]["by"], "size");
+    assert_eq!(v["config"]["gb"], 7);
+}
+
+#[tokio::test]
+async fn the_ring_setting_is_locked_in_show_mode_and_while_recording() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    r.connect(&id, 1).await;
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    let put = |b: Value| r.send(reqwest::Method::PUT, "/api/v1/ring", Some(b));
+    r.post("/api/v1/transport/record", json!({})).await;
+    let (st, e) = put(json!({"on": true})).await;
+    assert_eq!((st, e["error"]["code"].as_str()), (409, Some("recording")));
+    r.post("/api/v1/transport/stop", json!({})).await;
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "show"})),
+    )
+    .await;
+    let (st, e) = put(json!({"on": true})).await;
+    assert_eq!((st, e["error"]["code"].as_str()), (409, Some("show_mode")));
+    // Reading stays possible.
+    assert_eq!(r.get("/api/v1/ring").await.0, 200);
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "edit"})),
+    )
+    .await;
+    assert_eq!(put(json!({"on": true})).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_ring_take_is_marked_and_shows_the_window_and_can_be_marked_good() {
+    let r = Rig::new().await;
+    let id = r.new_input().await;
+    r.connect(&id, 2).await;
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The other unit is derived live: 2 channels x 48000 x 4 bytes.
+    let (_, v) = r.get("/api/v1/ring").await;
+    assert_eq!(v["status"]["rateBytesPerSecond"], 384_000);
+    assert_eq!(v["status"]["limitBytes"], 240u64 * 60 * 384_000);
+    let mut ws = r.ws().await;
+    next(&mut ws, |m| m["type"] == "state").await;
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/ring",
+        Some(json!({"on": true, "minutes": 2})),
+    )
+    .await;
+    let m = next(&mut ws, |m| m["type"] == "ring").await;
+    assert_eq!(m["event"], "config");
+    assert_eq!(m["ring"]["config"]["minutes"], 2);
+
+    let (st, rec) = r
+        .post("/api/v1/transport/record", json!({"id": "ring-1"}))
+        .await;
+    assert_eq!(st, 201, "{rec}");
+    until("the window shows audio", || async {
+        let s = r.get("/api/v1/ring").await.1["status"].clone();
+        s["active"] == true && s["windowFrames"].as_u64().unwrap_or(0) > 4_800
+    })
+    .await;
+    let s = r.get("/api/v1/ring").await.1["status"].clone();
+    assert_eq!(s["takeId"], "ring-1");
+    assert_eq!(s["segmentFrames"], 2 * 60 * 48_000 / 3);
+    // The 1 Hz status message carries the ring status too.
+    let m = next(&mut ws, |m| m["type"] == "status").await;
+    assert_eq!(m["ring"]["active"], true);
+    let (_, stopped) = r.post("/api/v1/transport/stop", json!({})).await;
+    assert_eq!(stopped["take"]["ring"], true);
+    assert_eq!(stopped["take"]["good"], false);
+    assert_eq!(r.get("/api/v1/ring").await.1["status"]["active"], false);
+    // Status "good" (proposal, 12.2).
+    let (st, t) = r.patch("/api/v1/takes/ring-1", json!({"good": true})).await;
+    assert_eq!(st, 200, "{t}");
+    assert_eq!(t["good"], true);
+    assert_eq!(t["ring"], true);
+    assert_eq!(r.get("/api/v1/takes/ring-1").await.1["good"], true);
+    assert_eq!(
+        r.patch("/api/v1/takes/nope", json!({"good": true})).await.0,
+        404
+    );
+    assert_eq!(
+        r.patch("/api/v1/takes/ring-1", json!({"bad": 1})).await.0,
+        400
+    );
+    // A take recorded with ring recording off is a plain take.
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/ring",
+        Some(json!({"on": false})),
+    )
+    .await;
+    r.post("/api/v1/transport/record", json!({"id": "plain"}))
+        .await;
+    let (_, p) = r.post("/api/v1/transport/stop", json!({})).await;
+    assert_eq!(p["take"]["ring"], false);
+    let m = std::fs::read_to_string(r.library().join("plain").join("take.json")).unwrap();
+    assert!(!m.contains("segment_frames"));
+}
+
+#[tokio::test]
+async fn a_restart_completes_a_ring_take_a_crash_left_behind() {
+    use crate::engine::wav::{WavMeta, WavWriter, DEFAULT_MAX_FILE_BYTES};
+    let dir = tempfile::tempdir().unwrap();
+    let take = dir.path().join("library").join("crashed");
+    std::fs::create_dir_all(&take).unwrap();
+    let meta = WavMeta {
+        start_index: 9_000,
+        channel_name: "x".into(),
+        channel_index: 1,
+        take_name: "Crashed".into(),
+        part: 1,
+        unix_seconds: 1,
+    };
+    let mut w =
+        WavWriter::create(&take.join("in-1_01.wav"), &meta, DEFAULT_MAX_FILE_BYTES).unwrap();
+    w.write(&[0.5f32; 4_800]).unwrap();
+    w.finish().unwrap();
+    std::fs::write(
+        take.join("take.json"),
+        json!({
+            "format_version": 1, "id": "crashed", "name": "Crashed", "sample_rate": 48000,
+            "file_format": "wav-float32-mono", "start_index": 9_000, "created_unix": 1,
+            "complete": false, "files": [], "ring": true, "segment_frames": 960_000, "good": false,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let r = Rig::with(dir, loaded()).await;
+    let (st, t) = r.get("/api/v1/takes/crashed").await;
+    assert_eq!(st, 200);
+    assert_eq!(t["complete"], true);
+    assert_eq!(t["recovered"], true);
+    assert_eq!(t["durationFrames"], 4_800);
+    assert_eq!(t["files"][0]["file"], "in-1_01.wav");
+}
+
+#[tokio::test]
+async fn the_ring_metrics_are_proposed_names() {
+    let r = Rig::new().await;
+    let m = r
+        .http
+        .get(r.url("/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for line in [
+        "mxl_recorder_ring_enabled 0",
+        "mxl_recorder_ring_active 0",
+        "mxl_recorder_ring_segments 0",
+        "mxl_recorder_ring_pruned_segments_total 0",
+        "mxl_recorder_ring_limit_exceeded 0",
+    ] {
+        assert!(m.lines().any(|l| l == line), "missing {line}\n{m}");
+    }
+}
+
+// ---- pass-through (SPECIFICATION.md 3.4) ------------------------------------------------
+
+#[tokio::test]
+async fn pass_through_is_on_by_default_switchable_always_and_persistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Rig::with(dir, loaded()).await;
+    let id = r.new_input().await;
+    let a = input_state(&r, &id).await;
+    assert_eq!(a["thru"], true);
+    assert_eq!(a["thruLive"], Value::Null, "no connection, no output");
+    r.connect(&id, 2).await;
+    let mut ws = r.ws().await;
+    next(&mut ws, |m| m["type"] == "state").await;
+    let (st, v) = r
+        .patch(&format!("/api/v1/inputs/{id}"), json!({"thru": false}))
+        .await;
+    assert_eq!((st, &v["thru"]), (200, &json!(false)), "{v}");
+    let m = next(&mut ws, |m| m["type"] == "input" && m["event"] == "thru").await;
+    assert_eq!(m["input"]["thru"], false);
+    // Armed and recording, in show mode: the switch stays usable (3.4).
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "show"})),
+    )
+    .await;
+    r.post("/api/v1/transport/record", json!({})).await;
+    let (st, v) = r
+        .patch(&format!("/api/v1/inputs/{id}"), json!({"thru": true}))
+        .await;
+    assert_eq!((st, &v["thru"]), (200, &json!(true)), "{v}");
+    r.post("/api/v1/transport/stop", json!({})).await;
+    // Without an output domain the reason is shown, the recording is not affected.
+    until("the reason is shown", || async {
+        input_state(&r, &id).await["thruLive"]["lastError"] == "no output domain is configured"
+    })
+    .await;
+    let live = input_state(&r, &id).await["thruLive"].clone();
+    assert_eq!(live["active"], false);
+    assert_eq!(live["flowId"], Value::Null);
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"thru": false}))
+        .await;
+    let m = r
+        .http
+        .get(r.url("/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for l in [
+        "mxl_recorder_thru_active{input=\"in-1\"} 0",
+        "mxl_recorder_thru_errors_total{input=\"in-1\"} 1",
+    ] {
+        assert!(
+            m.lines().any(|x| x.starts_with(&l[..l.len() - 2])),
+            "missing {l}\n{m}"
+        );
+    }
+    let Rig { dir, rec, .. } = r;
+    drop(rec);
+    let again = Rig::with(dir, loaded()).await;
+    assert_eq!(input_state(&again, "in-1").await["thru"], false);
+    assert!(!again.rec.engine().status().slots.iter().any(|s| s.thru));
+}
+
 // ---- WebSocket ------------------------------------------------------------------------
 
 #[tokio::test]

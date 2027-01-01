@@ -65,7 +65,9 @@ with an allow list before the first release.
 Parts of `crates/arec-core/src/nmos.rs` and `crates/arec-core/src/state.rs` follow
 `LeeO86/mxl-audio-mixer` (MIT): the receiver caps (1 to 64 channels), the domain scan
 (`src/mxlio/domain.rs`), the activation callback and connection persistence
-(`src/nmos.rs`, `src/main.rs`), and the atomic state file helpers (`src/state.rs`). The
+(`src/nmos.rs`, `src/main.rs`), the atomic state file helpers (`src/state.rs`), and the
+output domain creation (`ensure_output_domain` in `crates/arec-core/src/engine/libmxl.rs`,
+from `src/mxlio/domain.rs`). The
 files name the origin in their header. `mxl-nmos` itself was extracted from the NMOS node of
 `LeeO86/strom` (MIT OR Apache-2.0) and keeps both licence files.
 
