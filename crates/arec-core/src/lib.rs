@@ -1,7 +1,7 @@
-//! aRec core library (milestone 0: configuration and HTTP surface only).
-//! No audio or MXL code yet.
+//! aRec core library (configuration, HTTP surface, recording engine).
 
 pub mod config;
+pub mod engine;
 pub mod http;
 
 /// Version from Cargo.toml.
