@@ -76,6 +76,8 @@ versioning follows SemVer.
   milestones 14-16; acceptance is now milestone 17. V1-V14 table unchanged.
 
 ### Changed
+- Minimum supported Rust version is now 1.87 (required by the `mxl` crate). The build stage
+  of `docker/Dockerfile` installs `clang` and `libclang-dev` (bindgen in `mxl-sys`).
 - Port defaults (decision by Jan, 31 Dec 2026; to be checked against the real port overview
   of the stack): `WEB_PORT` 8210 (was placeholder 8090), `NMOS_PORT` 3362 (was unset, now
   `u16`, NMOS WebSocket 3363). Example Kubernetes manifest and Dockerfile `EXPOSE` follow.
