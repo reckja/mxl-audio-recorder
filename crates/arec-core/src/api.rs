@@ -57,7 +57,11 @@ pub fn router(recorder: Arc<Recorder>) -> Router {
         .route("/transport/record", post(record))
         .route("/transport/stop", post(stop))
         .route("/takes", get(list_takes))
-        .route("/takes/{id}", get(get_take).delete(delete_take))
+        .route("/ring", get(get_ring).put(put_ring))
+        .route(
+            "/takes/{id}",
+            get(get_take).patch(patch_take).delete(delete_take),
+        )
         .route("/ws", get(ws))
         .fallback(|| async { ApiError::not_found("there is no such endpoint") })
         .with_state(recorder);
@@ -210,6 +214,34 @@ async fn get_take(
     Path(id): Path<String>,
 ) -> ApiResult<Json<crate::takes::TakeJson>> {
     Ok(Json(r.take(&id).await?))
+}
+
+async fn get_ring(State(r): Rec) -> Json<crate::ring::RingJson> {
+    Json(r.ring_json())
+}
+
+async fn put_ring(State(r): Rec, bytes: Bytes) -> ApiResult<Json<crate::ring::RingJson>> {
+    let p: crate::ring::RingPatch = body(&bytes)?;
+    Ok(Json(r.put_ring(p).await?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchTake {
+    good: bool,
+}
+
+async fn patch_take(
+    State(r): Rec,
+    Path(id): Path<String>,
+    bytes: Bytes,
+) -> ApiResult<Json<crate::takes::TakeJson>> {
+    let p: PatchTake = serde_json::from_slice(&bytes).map_err(|e| {
+        ApiError::invalid(format!(
+            "invalid body (expected {{\"good\": true|false}}): {e}"
+        ))
+    })?;
+    Ok(Json(r.patch_take(&id, p.good).await?))
 }
 
 async fn delete_take(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {

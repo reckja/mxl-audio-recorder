@@ -91,7 +91,49 @@ Die Reihenfolge gilt für Anzeige, Mithören (8.1), CSV (6.4) und Export (9).
   vorhanden ist.
 - Die Statusleiste zeigt grob, wie lange die Aufnahme noch Platz hat (freier Speicher
   geteilt durch die Datenrate der scharfen Kanäle).
-- Metriken zur Ringaufnahme: TODO_ (Namen nicht festgelegt).
+- Metriken zur Ringaufnahme: Vorschlag in 12.1 (Namen noch nicht bestätigt).
+
+**Umsetzung im Backend (Vorschlag, Milestone 12; Verhalten wie im Prototyp `web/`)**
+
+- **Einstellung** `{on, by, minutes, gb, protect}` wie im Prototyp: `on` (Standard false),
+  `by` = `time` oder `size` (Standard `time`), `minutes` (Standard 240, 1 bis 525600), `gb`
+  (Standard 100, 1 bis 1000000; 1 GB = 10^9 Byte), `protect` (Standard true). Sie ist
+  persistent (`STATE_DIR/ring.json`, 12.5) und per API änderbar (12.2, `GET/PUT /api/v1/ring`).
+  Die Einstellung wird beim **Start eines Takes** gelesen; sie lässt sich während der Aufnahme
+  nicht ändern (409 `recording`) und im Show-Modus nicht (409 `show_mode`).
+- **Ring-Take**: Ist `on` beim Start eines Takes gesetzt, ist der Take ein Ring-Take
+  (`ring: true` in `take.json`). Er nimmt wie jeder Take auf (eine Mono-Datei je Kanal,
+  A1 bis A4), aber in **Segmenten**: Segmentgrenzen liegen auf dem Sample-Index
+  `Startindex + k * Segmentlänge`. An einer Grenze schliesst der Writer die Dateien und
+  öffnet die nächsten Teile (`_p<N>`) **am nächsten Sample** (kein Sample fehlt, keines
+  doppelt; dieselbe Fortsetzung wie bei der 4-GiB-Grenze). Ein Segment sind alle Dateien mit
+  gleichem `k` (auch die Teile, die eine später scharf geschaltete Spur erst mitten im
+  Take beginnt).
+- **Segmentlänge**: `min(600 s, max(5 s, Limit/3))` (wie im Prototyp; bei einem Speicherlimit
+  wird die Zeit aus den beim Start scharfen Kanälen berechnet) und nie länger als das Limit.
+- **Fenster und Löschen**: Das Fenster umfasst alle Segmente aller Ring-Takes in der
+  Bibliothek (`ring: true`, vollständig) und die des laufenden Takes. Beim Öffnen eines neuen
+  Segments wird das **älteste ganze, geschlossene Segment** gelöscht, solange Fenster plus
+  die volle Länge des neuen Segments das Limit überschreiten (Zeit: Frames der Segmente;
+  Speicher: Bytes der Dateien). So liegt das Fenster immer zwischen Limit minus Segment und
+  Limit. Das laufende Segment wird nie gelöscht. Ein Ring-Take ohne Segmente wird aus der
+  Bibliothek entfernt. Nicht-Ring-Takes zählen nie zum Fenster und werden nie gelöscht.
+- **Schutz**: Bei `protect` werden Segmente von Takes mit `good: true` nicht gelöscht
+  (Take-Status "gut", 5.1; bis Milestone 5 gibt es dafür `PATCH /api/v1/takes/{id}`,
+  Vorschlag, 12.2). Die Segmente zählen weiter zum Fenster. Gibt es nichts Löschbares ausser
+  dem laufenden Take, löscht dieser seine eigenen ältesten Segmente; bleibt auch davon
+  nichts, wird das Limit überschritten und der Status meldet `limitExceeded`. Ohne `protect`
+  wird strikt das älteste Segment gelöscht. Schutz einzelner Segmente durch Marker oder
+  Auswahl, und gemischte Takes (5.1): `TODO_` (Marker gibt es erst ab Milestone 5).
+- **Anzeige**: `GET /api/v1/ring` (12.2) und WebSocket (12.3) nennen Fenster (Dauer, Bytes,
+  Segmente), Limit, Gegenwerte (bei Zeit die Bytes, bei Speicher die Dauer, aus der Datenrate
+  der scharfen, verbundenen Kanäle, float32, 48 kHz) und die Zeit, die auf dem freien Speicher
+  noch Platz hat.
+- **Neustart**: Nach einem Absturz bleibt ein Ring-Take ohne Abschluss zurück. Beim Start
+  wird die Bibliothek durchsucht: Von einem unvollständigen Ring-Take werden die Dateien
+  (Dateiköpfe gelten bis zum letzten Flush) in `take.json` eingetragen und der Take wird als
+  vollständig (`recovered: true`) geführt. So zählen seine Segmente wieder zum Fenster. Andere
+  unvollständige Takes werden nicht angefasst (`TODO_`, 12.2 `take`).
 
 ### 3.2 Start und Stop per Taste
 

@@ -18,6 +18,7 @@ pub mod source;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod wav;
+pub mod window;
 mod writer;
 
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ pub use source::{
     check_tai_offset, Clock, FlowInfo, FlowSource, MonotonicClock, OpenError, ReadError,
     SharedClock, SharedFactory, SourceFactory, TaiCheck, TaiClock, SAMPLE_RATE,
 };
+pub use window::{Limit, RingSpec, RingStatus};
 use writer::{Command, TakeRequest, Writer, WriterConfig, WriterSlot};
 
 /// Most channels of all connected slots together (SPECIFICATION 2).
@@ -295,6 +297,8 @@ struct CurrentTake {
     status: TakeStatus,
     dir: PathBuf,
     unix_seconds: u64,
+    /// Segment length in frames when the take is a ring take.
+    ring_segment: Option<u64>,
 }
 
 struct Inner {
@@ -309,6 +313,7 @@ pub struct Engine {
     inner: Mutex<Inner>,
     writer_slots: Arc<Mutex<Vec<WriterSlot>>>,
     tx: Sender<Command>,
+    ring_shared: Arc<window::RingShared>,
     writer_thread: Mutex<Option<JoinHandle<()>>>,
     rt_report: Arc<RealtimeReport>,
 }
@@ -326,12 +331,14 @@ impl Engine {
     pub fn new(cfg: EngineConfig, factory: SharedFactory, clock: SharedClock) -> Self {
         let writer_slots = Arc::new(Mutex::new(Vec::new()));
         let (tx, rx) = channel();
+        let ring_shared = Arc::new(window::RingShared::default());
         let w = Writer::new(
             WriterConfig {
                 max_file_bytes: cfg.max_file_bytes,
                 flush_interval: cfg.flush_interval,
             },
             writer_slots.clone(),
+            ring_shared.clone(),
         );
         let thread = std::thread::Builder::new()
             .name("arec-writer".into())
@@ -347,6 +354,7 @@ impl Engine {
             }),
             writer_slots,
             tx,
+            ring_shared,
             writer_thread: Mutex::new(Some(thread)),
             rt_report: Arc::new(RealtimeReport::default()),
         }
@@ -547,16 +555,30 @@ impl Engine {
     /// Start a take: all armed, connected slots record from a common start index into
     /// `<library>/<take-id>/`.
     pub fn start_take(&self, id: TakeId, name: &str) -> Result<(), Error> {
+        self.start_take_with(id, name, None)
+    }
+
+    /// Like [`Engine::start_take`]; with `ring` the take is a ring take (SPECIFICATION.md 3.1):
+    /// it is written in segments and the oldest whole segments are deleted to keep the
+    /// window of all ring takes within the limit.
+    pub fn start_take_with(
+        &self,
+        id: TakeId,
+        name: &str,
+        ring: Option<RingSpec>,
+    ) -> Result<(), Error> {
         let mut inner = self.lock();
         if inner.take.is_some() {
             return Err(Error::AlreadyRecording);
         }
         let mut start = 0u64;
         let mut armed = 0;
+        let mut armed_channels = 0;
         for e in inner.slots.values() {
             if let Some(a) = e.attached.as_ref() {
                 if e.armed.load(Ordering::Relaxed) {
                     armed += 1;
+                    armed_channels += a.info.channels;
                     start = start.max(a.rt.ring.head());
                 }
             }
@@ -578,6 +600,8 @@ impl Engine {
             }
         })?;
         let unix_seconds = unix_now();
+        let ring_run = ring.map(|r| (r, r.resolve_segment_frames(armed_channels)));
+        let ring_segment = ring_run.map(|(_, seg)| seg);
         let (rtx, rrx) = channel();
         self.tx
             .send(Command::Start(
@@ -587,6 +611,7 @@ impl Engine {
                     dir: dir.clone(),
                     start_index: start,
                     unix_seconds,
+                    ring: ring_run,
                 },
                 rtx,
             ))
@@ -598,11 +623,12 @@ impl Engine {
             name: name.to_string(),
             start_index: start,
         };
-        let _ = write_manifest(&dir, &status, unix_seconds, None);
+        let _ = write_manifest(&dir, &status, unix_seconds, ring_segment, None);
         inner.take = Some(CurrentTake {
             status,
             dir,
             unix_seconds,
+            ring_segment,
         });
         Ok(())
     }
@@ -620,7 +646,13 @@ impl Engine {
         let summary = rrx
             .recv_timeout(Duration::from_secs(60))
             .map_err(|_| Error::WriterGone)??;
-        let _ = write_manifest(&cur.dir, &cur.status, cur.unix_seconds, Some(&summary));
+        let _ = write_manifest(
+            &cur.dir,
+            &cur.status,
+            cur.unix_seconds,
+            cur.ring_segment,
+            Some(&summary),
+        );
         Ok(summary)
     }
 
@@ -713,6 +745,16 @@ impl Engine {
         }
     }
 
+    /// State of the ring window (SPECIFICATION.md 3.1).
+    pub fn ring_status(&self) -> RingStatus {
+        self.ring_shared.get()
+    }
+
+    /// Counts every change of the ring window (new segment, deletion); cheap to poll.
+    pub fn ring_changes(&self) -> u64 {
+        self.ring_shared.changes()
+    }
+
     pub fn realtime_status(&self) -> RealtimeStatus {
         RealtimeStatus {
             requested: self.cfg.rt_priority,
@@ -762,6 +804,7 @@ fn write_manifest(
     dir: &Path,
     take: &TakeStatus,
     unix_seconds: u64,
+    ring_segment: Option<u64>,
     summary: Option<&TakeSummary>,
 ) -> std::io::Result<()> {
     let files: Vec<serde_json::Value> = summary
@@ -777,7 +820,7 @@ fn write_manifest(
                 .collect()
         })
         .unwrap_or_default();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "format_version": 1,
         "id": take.id.as_str(),
         "name": take.name,
@@ -788,9 +831,12 @@ fn write_manifest(
         "complete": summary.is_some(),
         "files": files,
     });
-    let tmp = dir.join(".take.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&body).unwrap_or_default())?;
-    std::fs::rename(&tmp, dir.join("take.json"))
+    if let Some(seg) = ring_segment {
+        body["ring"] = true.into();
+        body["segment_frames"] = seg.into();
+        body["good"] = false.into();
+    }
+    window::write_manifest_value(dir, &body)
 }
 
 /// Free bytes for unprivileged users on the volume of `path`.
