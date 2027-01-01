@@ -189,3 +189,66 @@ mod tests {
         assert_eq!(allocations(), before);
     }
 }
+
+/// What a [`FakeSinks`] output received: `(index, channel, value)` in write order.
+#[derive(Default)]
+pub struct Captured {
+    pub writes: Vec<(u64, usize, Vec<f32>)>,
+    pub opened: usize,
+}
+
+/// Output flows that keep what they are given.
+#[derive(Default)]
+pub struct FakeSinks {
+    pub captured: Arc<std::sync::Mutex<std::collections::HashMap<String, Captured>>>,
+    pub fail_open: AtomicBool,
+}
+
+struct FakeSink {
+    slot: String,
+    channels: usize,
+    captured: Arc<std::sync::Mutex<std::collections::HashMap<String, Captured>>>,
+}
+
+impl super::thru::FlowSink for FakeSink {
+    fn write(&mut self, end: u64, count: usize, data: &[f32], stride: usize) -> Result<(), String> {
+        let mut g = self.captured.lock().unwrap();
+        let c = g.entry(self.slot.clone()).or_default();
+        for ch in 0..self.channels {
+            c.writes.push((
+                end - count as u64,
+                ch,
+                data[ch * stride..ch * stride + count].to_vec(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl super::thru::SinkFactory for FakeSinks {
+    fn open(
+        &self,
+        slot: &str,
+        channels: usize,
+        _label: &str,
+    ) -> Result<super::thru::OpenedSink, String> {
+        if self.fail_open.load(Ordering::Relaxed) {
+            return Err("output domain is read-only".into());
+        }
+        self.captured
+            .lock()
+            .unwrap()
+            .entry(slot.to_string())
+            .or_default()
+            .opened += 1;
+        Ok(super::thru::OpenedSink {
+            sink: Box::new(FakeSink {
+                slot: slot.to_string(),
+                channels,
+                captured: self.captured.clone(),
+            }),
+            domain_id: uuid::Uuid::from_u128(1),
+            flow_id: uuid::Uuid::from_u128(2),
+        })
+    }
+}

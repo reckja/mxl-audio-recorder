@@ -249,18 +249,32 @@ pub fn engine_from_settings(cfg: &Settings) -> (Arc<Engine>, MxlState) {
         MxlLib::Dir(d) => libmxl::load(Some(d)).map_err(|e| (true, e)),
     };
     match loaded {
-        Ok(api) => (
-            Arc::new(Engine::with_mxl(
-                ecfg,
-                api,
-                cfg.mxl_domain_scan_path.clone(),
-            )),
-            MxlState {
-                required: true,
-                loaded: true,
-                error: None,
-            },
-        ),
+        Ok(api) => {
+            let engine = Engine::with_mxl(ecfg, api.clone(), cfg.mxl_domain_scan_path.clone());
+            // Pass-through needs the own output domain (SPECIFICATION.md 3.4); without
+            // `MXL_OUTPUT_DOMAIN_DIR` it stays off and the status says why.
+            if let Some(dir) = &cfg.mxl_output_domain_dir {
+                let id = cfg
+                    .mxl_output_domain_id
+                    .as_deref()
+                    .and_then(|t| t.trim().parse::<Uuid>().ok());
+                engine.set_sink_factory(Some(Arc::new(libmxl::MxlSinkFactory::new(
+                    api,
+                    dir.clone(),
+                    id,
+                    cfg.nmos_label.clone().unwrap_or_else(|| "aRec".into()),
+                    cfg.mxl_history_duration_ns,
+                ))));
+            }
+            (
+                Arc::new(engine),
+                MxlState {
+                    required: true,
+                    loaded: true,
+                    error: None,
+                },
+            )
+        }
         Err((required, reason)) => {
             if required {
                 tracing::error!("{reason}; the recorder cannot connect or record");
@@ -344,6 +358,18 @@ pub struct LiveJson {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct ThruLiveJson {
+    /// The output is being written now: the slot is armed, the switch is on, the flow is open.
+    pub active: bool,
+    pub domain_id: Option<String>,
+    pub flow_id: Option<String>,
+    pub frames: u64,
+    pub errors: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct InputJson {
     pub id: String,
     pub number: u32,
@@ -355,6 +381,10 @@ pub struct InputJson {
     pub channels: u16,
     pub armed: bool,
     pub armed_unconnected: bool,
+    /// Pass-through switch (SPECIFICATION.md 3.4), on by default.
+    pub thru: bool,
+    /// The output flow of the pass-through (`null` without a connection).
+    pub thru_live: Option<ThruLiveJson>,
     pub connection: ConnectionJson,
     pub level: Option<LevelJson>,
     pub live: Option<LiveJson>,
@@ -484,6 +514,7 @@ impl Recorder {
             if v.armed {
                 let _ = engine.set_armed(&v.key, true);
             }
+            let _ = engine.set_thru(&v.key, v.thru);
         }
         // Ring takes a crash left without an end are completed first, so that their
         // segments count for the window again (SPECIFICATION.md 3.1).
@@ -708,6 +739,15 @@ impl Recorder {
             channels,
             armed: v.armed,
             armed_unconnected: v.armed && !connected,
+            thru: v.thru,
+            thru_live: live_slot.filter(|_| connected).map(|l| ThruLiveJson {
+                active: l.thru_active,
+                domain_id: l.thru_flow.map(|f| f.0.to_string()),
+                flow_id: l.thru_flow.map(|f| f.1.to_string()),
+                frames: l.thru_frames,
+                errors: l.thru_errors,
+                last_error: l.thru_error.clone(),
+            }),
             connection: ConnectionJson {
                 state,
                 domain_id: domain.map(|d| d.to_string()),
@@ -919,6 +959,7 @@ impl Recorder {
                 self.input_event("renamed", &key);
             }
             InputEvent::ArmedChanged { key, .. } => self.input_event("armed", &key),
+            InputEvent::ThruChanged { key, .. } => self.input_event("thru", &key),
         }
     }
 
@@ -986,6 +1027,7 @@ impl Recorder {
         key: &str,
         name: Option<Option<String>>,
         armed: Option<bool>,
+        thru: Option<bool>,
     ) -> Result<InputJson, ApiError> {
         self.check_live()?;
         if self.inputs.get(key).is_none() {
@@ -1005,6 +1047,11 @@ impl Recorder {
         }
         if let Some(a) = armed {
             self.set_armed(key, a)?;
+        }
+        // Pass-through can be switched in show mode and during a take (SPECIFICATION.md 3.4).
+        if let Some(t) = thru {
+            self.engine.set_thru(key, t).map_err(engine_error)?;
+            self.inputs.set_thru(key, t)?;
         }
         self.input(key)
             .ok_or_else(|| ApiError::not_found(format!("there is no input {key}")))
@@ -1324,6 +1371,28 @@ impl Recorder {
                 "Frames the writer thread picked up too late.",
                 &|s| s.overrun_frames,
             );
+            family(
+                "thru_frames_total",
+                "Frames written to the pass-through output flow per input.",
+                &|s| s.thru_frames,
+            );
+            family(
+                "thru_errors_total",
+                "Errors of the pass-through output per input.",
+                &|s| s.thru_errors,
+            );
+            let _ = writeln!(
+                out,
+                "# HELP mxl_recorder_thru_active 1 while the pass-through output is written.\n# TYPE mxl_recorder_thru_active gauge"
+            );
+            for s in &live {
+                let _ = writeln!(
+                    out,
+                    "mxl_recorder_thru_active{{input=\"{}\"}} {}",
+                    s.slot,
+                    u8::from(s.thru_active)
+                );
+            }
             let _ = writeln!(
                 out,
                 "# HELP mxl_recorder_errors_total Errors per input and cause.\n# TYPE mxl_recorder_errors_total counter"
@@ -1381,7 +1450,8 @@ impl Recorder {
                 .iter()
                 .filter_map(|v| {
                     let j = self.input_json(v);
-                    j.live.map(|l| (v.key.clone(), json!({"live": l})))
+                    j.live
+                        .map(|l| (v.key.clone(), json!({"live": l, "thruLive": j.thru_live})))
                 })
                 .collect();
             self.publish(json!({

@@ -726,3 +726,143 @@ fn ring_changes_are_counted_for_the_sampler() {
     r.engine.stop_take().unwrap();
     assert!(r.engine.ring_changes() >= before + 3);
 }
+
+// ---- pass-through (SPECIFICATION.md 3.4) ---------------------------------------------------
+
+fn thru_rig() -> (Rig, Arc<testing::FakeSinks>) {
+    let r = rig();
+    let sinks = Arc::new(testing::FakeSinks::default());
+    r.engine.set_sink_factory(Some(sinks.clone()));
+    (r, sinks)
+}
+
+/// The frames the output got for `channel` as runs `(first index, samples)`: a new run
+/// starts where the output was off in between. Inside a run nothing is missing or doubled.
+fn runs(sinks: &testing::FakeSinks, slot: &str, channel: usize) -> Vec<(u64, Vec<f32>)> {
+    let g = sinks.captured.lock().unwrap();
+    let mut out: Vec<(u64, Vec<f32>)> = Vec::new();
+    for (idx, ch, data) in g.get(slot).map(|c| c.writes.as_slice()).unwrap_or(&[]) {
+        if *ch != channel {
+            continue;
+        }
+        match out.last_mut() {
+            Some((first, v)) if *first + v.len() as u64 == *idx => v.extend_from_slice(data),
+            _ => out.push((*idx, data.clone())),
+        }
+    }
+    out
+}
+
+fn total(sinks: &testing::FakeSinks, slot: &str) -> usize {
+    runs(sinks, slot, 0).iter().map(|(_, v)| v.len()).sum()
+}
+
+#[test]
+fn an_armed_input_is_passed_through_sample_exactly_and_the_switch_defaults_to_on() {
+    let (r, sinks) = thru_rig();
+    let (_, f) = r.attach("a", 2);
+    assert!(r.engine.status().slots[0].thru, "on by default");
+    // Not armed: the sender stays quiet.
+    sleep(300);
+    assert_eq!(total(&sinks, "a"), 0);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(600);
+    let st = r.engine.status();
+    assert!(st.slots[0].thru_active, "{st:?}");
+    assert_eq!(
+        st.slots[0].thru_flow,
+        Some((uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)))
+    );
+    for ch in 0..2 {
+        let mut r = runs(&sinks, "a", ch);
+        assert_eq!(r.len(), 1, "one contiguous run");
+        let (first, data) = r.remove(0);
+        assert!(data.len() > 10_000, "{}", data.len());
+        for (k, v) in data.iter().enumerate() {
+            assert_eq!(*v, f.sample(ch, first + k as u64), "channel {ch} frame {k}");
+        }
+    }
+    assert!(st.slots[0].thru_frames > 10_000);
+    assert_eq!(st.slots[0].thru_errors, 0);
+    // Disarmed: it stops.
+    r.engine.set_armed("a", false).unwrap();
+    sleep(100);
+    let n = total(&sinks, "a");
+    sleep(300);
+    assert_eq!(total(&sinks, "a"), n);
+    assert!(!r.engine.status().slots[0].thru_active);
+}
+
+#[test]
+fn the_switch_stops_and_restarts_the_output_without_touching_the_recording() {
+    let (r, sinks) = thru_rig();
+    let (_, f) = r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(200);
+    r.engine.start_take(TakeId::new("t").unwrap(), "T").unwrap();
+    sleep(400);
+    r.engine.set_thru("a", false).unwrap();
+    sleep(100);
+    let n = total(&sinks, "a");
+    assert!(n > 5_000);
+    sleep(400);
+    assert_eq!(total(&sinks, "a"), n, "off means silent");
+    r.engine.set_thru("a", true).unwrap();
+    sleep(500);
+    let s = r.engine.stop_take().unwrap();
+    assert!(total(&sinks, "a") > n);
+    // After the switch the output starts again at the live head and is still exact.
+    let rs = runs(&sinks, "a", 0);
+    assert_eq!(rs.len(), 2);
+    for (first, data) in &rs {
+        for (k, v) in data.iter().enumerate() {
+            assert_eq!(*v, f.sample(0, first + k as u64));
+        }
+    }
+    // The take has every sample of the whole time, also while the output was off.
+    let data = read_wav(&r.take_dir("t").join("a_01.wav"));
+    assert!(data.len() > 48_000 / 2);
+    for (k, v) in data.iter().enumerate() {
+        assert_eq!(*v, f.sample(0, s.start_index + k as u64), "frame {k}");
+    }
+    let st = r.engine.status();
+    assert_eq!(st.slots[0].overrun_frames, 0);
+    assert_eq!(st.slots[0].gap_frames, 0);
+}
+
+#[test]
+fn without_an_output_the_reason_is_in_the_status_and_recording_goes_on() {
+    let r = rig();
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(200);
+    let st = r.engine.status();
+    assert!(!st.slots[0].thru_active);
+    assert_eq!(
+        st.slots[0].thru_error.as_deref(),
+        Some("no output domain is configured")
+    );
+    r.engine.start_take(TakeId::new("t").unwrap(), "T").unwrap();
+    sleep(300);
+    assert!(r.engine.stop_take().unwrap().files[0].frames > 5_000);
+}
+
+#[test]
+fn a_failing_output_is_retried_and_reported() {
+    let (r, sinks) = thru_rig();
+    sinks.fail_open.store(true, Ordering::Relaxed);
+    r.attach("a", 1);
+    r.engine.set_armed("a", true).unwrap();
+    sleep(300);
+    let st = r.engine.status();
+    assert!(st.slots[0].thru_errors >= 1);
+    assert!(st.slots[0]
+        .thru_error
+        .as_deref()
+        .unwrap()
+        .contains("read-only"));
+    sinks.fail_open.store(false, Ordering::Relaxed);
+    sleep(1600);
+    assert!(r.engine.status().slots[0].thru_active);
+    assert!(r.engine.status().slots[0].thru_error.is_none());
+}

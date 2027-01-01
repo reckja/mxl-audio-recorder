@@ -119,6 +119,7 @@ struct PatchInput {
     #[serde(default, deserialize_with = "present")]
     name: Option<Option<String>>,
     armed: Option<bool>,
+    thru: Option<bool>,
 }
 
 async fn patch_input(
@@ -127,7 +128,7 @@ async fn patch_input(
     bytes: Bytes,
 ) -> ApiResult<Json<crate::control::InputJson>> {
     let p: PatchInput = body(&bytes)?;
-    Ok(Json(r.patch_input(&id, p.name, p.armed).await?))
+    Ok(Json(r.patch_input(&id, p.name, p.armed, p.thru).await?))
 }
 
 async fn delete_input(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {

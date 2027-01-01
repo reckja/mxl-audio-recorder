@@ -965,6 +965,75 @@ async fn the_ring_metrics_are_proposed_names() {
     }
 }
 
+// ---- pass-through (SPECIFICATION.md 3.4) ------------------------------------------------
+
+#[tokio::test]
+async fn pass_through_is_on_by_default_switchable_always_and_persistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = Rig::with(dir, loaded()).await;
+    let id = r.new_input().await;
+    let a = input_state(&r, &id).await;
+    assert_eq!(a["thru"], true);
+    assert_eq!(a["thruLive"], Value::Null, "no connection, no output");
+    r.connect(&id, 2).await;
+    let mut ws = r.ws().await;
+    next(&mut ws, |m| m["type"] == "state").await;
+    let (st, v) = r
+        .patch(&format!("/api/v1/inputs/{id}"), json!({"thru": false}))
+        .await;
+    assert_eq!((st, &v["thru"]), (200, &json!(false)), "{v}");
+    let m = next(&mut ws, |m| m["type"] == "input" && m["event"] == "thru").await;
+    assert_eq!(m["input"]["thru"], false);
+    // Armed and recording, in show mode: the switch stays usable (3.4).
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"armed": true}))
+        .await;
+    r.send(
+        reqwest::Method::PUT,
+        "/api/v1/mode",
+        Some(json!({"mode": "show"})),
+    )
+    .await;
+    r.post("/api/v1/transport/record", json!({})).await;
+    let (st, v) = r
+        .patch(&format!("/api/v1/inputs/{id}"), json!({"thru": true}))
+        .await;
+    assert_eq!((st, &v["thru"]), (200, &json!(true)), "{v}");
+    r.post("/api/v1/transport/stop", json!({})).await;
+    // Without an output domain the reason is shown, the recording is not affected.
+    until("the reason is shown", || async {
+        input_state(&r, &id).await["thruLive"]["lastError"] == "no output domain is configured"
+    })
+    .await;
+    let live = input_state(&r, &id).await["thruLive"].clone();
+    assert_eq!(live["active"], false);
+    assert_eq!(live["flowId"], Value::Null);
+    r.patch(&format!("/api/v1/inputs/{id}"), json!({"thru": false}))
+        .await;
+    let m = r
+        .http
+        .get(r.url("/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for l in [
+        "mxl_recorder_thru_active{input=\"in-1\"} 0",
+        "mxl_recorder_thru_errors_total{input=\"in-1\"} 1",
+    ] {
+        assert!(
+            m.lines().any(|x| x.starts_with(&l[..l.len() - 2])),
+            "missing {l}\n{m}"
+        );
+    }
+    let Rig { dir, rec, .. } = r;
+    drop(rec);
+    let again = Rig::with(dir, loaded()).await;
+    assert_eq!(input_state(&again, "in-1").await["thru"], false);
+    assert!(!again.rec.engine().status().slots.iter().any(|s| s.thru));
+}
+
 // ---- WebSocket ------------------------------------------------------------------------
 
 #[tokio::test]

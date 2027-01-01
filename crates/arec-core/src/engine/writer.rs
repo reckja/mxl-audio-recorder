@@ -206,7 +206,7 @@ fn write_chunk(
         let mut rotate = cap == 0;
         if let Some((_, seg)) = req.ring {
             let since = idx.saturating_sub(req.start_index);
-            if rec.part_frames > 0 && idx > req.start_index && since % seg == 0 {
+            if rec.part_frames > 0 && idx > req.start_index && since.is_multiple_of(seg) {
                 rotate = true;
             } else {
                 cap = cap.min((seg - since % seg) as usize);

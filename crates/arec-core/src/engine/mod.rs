@@ -17,6 +17,7 @@ pub mod ring;
 pub mod source;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod thru;
 pub mod wav;
 pub mod window;
 mod writer;
@@ -37,6 +38,7 @@ pub use source::{
     check_tai_offset, Clock, FlowInfo, FlowSource, MonotonicClock, OpenError, ReadError,
     SharedClock, SharedFactory, SourceFactory, TaiCheck, TaiClock, SAMPLE_RATE,
 };
+pub use thru::{FlowSink, OpenedSink, SharedSinkFactory, SinkFactory};
 pub use window::{Limit, RingSpec, RingStatus};
 use writer::{Command, TakeRequest, Writer, WriterConfig, WriterSlot};
 
@@ -198,6 +200,15 @@ pub struct SlotStatus {
     pub recorded_frames: u64,
     /// Ring fill seen by the writer, 0.0 to 1.0.
     pub buffer_fill: f32,
+    /// Pass-through switch of the slot (SPECIFICATION.md 3.4).
+    pub thru: bool,
+    /// The output flow is being written now (armed, switch on, flow open).
+    pub thru_active: bool,
+    pub thru_frames: u64,
+    pub thru_errors: u64,
+    /// `(domain id, flow id)` of the output flow once it is open.
+    pub thru_flow: Option<(Uuid, Uuid)>,
+    pub thru_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -285,12 +296,26 @@ struct Attached {
     rt: Arc<SlotRt>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    thru_thread: Option<JoinHandle<()>>,
+    thru_rt: Arc<thru::ThruRt>,
     name: Arc<Mutex<String>>,
 }
 
 struct SlotEntry {
     armed: Arc<AtomicBool>,
+    /// Pass-through switch, on by default (SPECIFICATION.md 3.4).
+    thru: Arc<AtomicBool>,
     attached: Option<Attached>,
+}
+
+impl SlotEntry {
+    fn new() -> Self {
+        Self {
+            armed: Arc::new(AtomicBool::new(false)),
+            thru: Arc::new(AtomicBool::new(true)),
+            attached: None,
+        }
+    }
 }
 
 struct CurrentTake {
@@ -315,6 +340,7 @@ pub struct Engine {
     tx: Sender<Command>,
     ring_shared: Arc<window::RingShared>,
     writer_thread: Mutex<Option<JoinHandle<()>>>,
+    sinks: Mutex<Option<SharedSinkFactory>>,
     rt_report: Arc<RealtimeReport>,
 }
 
@@ -356,6 +382,7 @@ impl Engine {
             tx,
             ring_shared,
             writer_thread: Mutex::new(Some(thread)),
+            sinks: Mutex::new(None),
             rt_report: Arc::new(RealtimeReport::default()),
         }
     }
@@ -453,19 +480,40 @@ impl Engine {
             .clone()
             .filter(|l| !l.is_empty())
             .unwrap_or_else(|| slot_key.to_string());
+        let name = Arc::new(Mutex::new(name));
         let entry = inner
             .slots
             .entry(slot_key.to_string())
-            .or_insert_with(|| SlotEntry {
-                armed: Arc::new(AtomicBool::new(false)),
-                attached: None,
-            });
+            .or_insert_with(SlotEntry::new);
+        let thru_rt = Arc::new(thru::ThruRt::default());
+        let thru_job = thru::ThruJob {
+            slot: slot_key.to_string(),
+            label: name.clone(),
+            channels: info.channels,
+            rt: rt.clone(),
+            armed: entry.armed.clone(),
+            thru: entry.thru.clone(),
+            factory: self.sinks.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            state: thru_rt.clone(),
+            stop: stop.clone(),
+        };
+        let thru_thread = std::thread::Builder::new()
+            .name(
+                format!("arec-th-{slot_key}")
+                    .chars()
+                    .take(15)
+                    .collect::<String>(),
+            )
+            .spawn(move || thru::run(thru_job))
+            .map_err(|e| Error::Io(format!("spawn pass-through: {e}")))?;
         entry.attached = Some(Attached {
             info: info.clone(),
             rt,
             stop,
             thread: Some(thread),
-            name: Arc::new(Mutex::new(name)),
+            thru_thread: Some(thru_thread),
+            thru_rt,
+            name,
         });
         self.sync_writer_slots(&inner);
         Ok(info)
@@ -476,6 +524,9 @@ impl Engine {
             if let Some(mut a) = e.attached.take() {
                 a.stop.store(true, Ordering::Relaxed);
                 if let Some(t) = a.thread.take() {
+                    let _ = t.join();
+                }
+                if let Some(t) = a.thru_thread.take() {
                     let _ = t.join();
                 }
             }
@@ -506,12 +557,30 @@ impl Engine {
         let e = inner
             .slots
             .entry(slot_key.to_string())
-            .or_insert_with(|| SlotEntry {
-                armed: Arc::new(AtomicBool::new(false)),
-                attached: None,
-            });
+            .or_insert_with(SlotEntry::new);
         e.armed.store(armed, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Switch pass-through of a slot (SPECIFICATION.md 3.4). It works while the slot is
+    /// armed; the switch is allowed at any time, also during a take (it does not touch the
+    /// recording).
+    pub fn set_thru(&self, slot_key: &str, on: bool) -> Result<(), Error> {
+        if !valid_key(slot_key) {
+            return Err(Error::InvalidKey(slot_key.into()));
+        }
+        let mut inner = self.lock();
+        let e = inner
+            .slots
+            .entry(slot_key.to_string())
+            .or_insert_with(SlotEntry::new);
+        e.thru.store(on, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The factory that opens output flows. Takes effect for slots connected afterwards.
+    pub fn set_sink_factory(&self, f: Option<SharedSinkFactory>) {
+        *self.sinks.lock().unwrap_or_else(|p| p.into_inner()) = f;
     }
 
     /// Is the slot armed (connected or not)? Cheap: no status is built.
@@ -708,6 +777,12 @@ impl Engine {
                         last_error: a.rt.last_error.lock().ok().and_then(|l| l.clone()),
                         recorded_frames: a.rt.recorded_frames.load(Ordering::Relaxed),
                         buffer_fill: f,
+                        thru: e.thru.load(Ordering::Relaxed),
+                        thru_active: a.thru_rt.active.load(Ordering::Relaxed),
+                        thru_frames: a.thru_rt.frames.load(Ordering::Relaxed),
+                        thru_errors: a.thru_rt.errors.load(Ordering::Relaxed),
+                        thru_flow: a.thru_rt.flow.lock().ok().and_then(|f| *f),
+                        thru_error: a.thru_rt.last_error.lock().ok().and_then(|l| l.clone()),
                     });
                 }
                 None => {
@@ -729,6 +804,12 @@ impl Engine {
                         last_error: None,
                         recorded_frames: 0,
                         buffer_fill: 0.0,
+                        thru: e.thru.load(Ordering::Relaxed),
+                        thru_active: false,
+                        thru_frames: 0,
+                        thru_errors: 0,
+                        thru_flow: None,
+                        thru_error: None,
                     });
                 }
             }
