@@ -5,6 +5,15 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+## [0.1.0] - 2027-01-01
+
+First release for a test on the MXL platform. Contents: NMOS receivers per input (1 to 64
+channels, created at run time over the API), recording of MXL flows to one mono WAV file per
+channel (32-bit float, BWF `bext`/iXML), takes in `LIBRARY_DIR`, REST API and WebSocket
+(`/api/v1`, draft), metrics and probes, and the web UI (live mode). Not included: editing,
+export, ring recording, WebRTC monitoring, pass-through, authentication. See
+`docs/platform-test.md` for the test procedure and the known limits. Details follow below.
+
 ### Added (web UI delivery and platform test, backend and container only)
 - The backend serves the built web UI on `WEB_PORT`: `GET /`, static files and an
   `index.html` fallback for paths without extension; probes, metrics and `/api` win, unknown
