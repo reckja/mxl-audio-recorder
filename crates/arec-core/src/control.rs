@@ -517,6 +517,7 @@ impl Recorder {
                 attach: Arc::new(EngineAttach(engine.clone())),
                 policy: Arc::new(RecorderPolicy::new(engine.clone(), app.clone())),
                 labels: None,
+                thru: Some(Arc::new(EngineThru::new(cfg, engine.clone(), mxl.loaded))),
             },
         )?;
         let inputs = node.inputs().clone();
@@ -612,6 +613,8 @@ impl Recorder {
         let weak = Arc::downgrade(self);
         let rx = self.inputs.subscribe();
         tokio::spawn(input_events(weak, rx));
+        // NMOS senders of the pass-through (3.4): after the connections were restored.
+        self.node.spawn_sender_sync();
         self.spawn_autosave();
     }
 
@@ -1568,6 +1571,57 @@ fn sampler(weak: Weak<Recorder>) {
         let Some(r) = weak.upgrade() else { return };
         r.sample(tick);
         tick += 1;
+    }
+}
+
+/// The pass-through side of the NMOS senders: the own output domain and the engine's
+/// switch (SPECIFICATION.md 3.4).
+struct EngineThru {
+    engine: Arc<Engine>,
+    /// `MXL_OUTPUT_DOMAIN_DIR` (with the id and label the sink factory uses), only when
+    /// libmxl is loaded: without it nothing is written.
+    domain: Option<(PathBuf, Option<Uuid>, String, u64)>,
+    found: Mutex<Option<Uuid>>,
+}
+
+impl EngineThru {
+    fn new(cfg: &Settings, engine: Arc<Engine>, mxl_loaded: bool) -> Self {
+        let domain = cfg
+            .mxl_output_domain_dir
+            .clone()
+            .filter(|_| mxl_loaded)
+            .map(|dir| {
+                (
+                    dir,
+                    cfg.mxl_output_domain_id
+                        .as_deref()
+                        .and_then(|t| t.trim().parse::<Uuid>().ok()),
+                    cfg.nmos_label.clone().unwrap_or_else(|| "aRec".into()),
+                    cfg.mxl_history_duration_ns,
+                )
+            });
+        Self {
+            engine,
+            domain,
+            found: Mutex::new(None),
+        }
+    }
+}
+
+impl crate::senders::ThruOutput for EngineThru {
+    fn domain_id(&self) -> Option<Uuid> {
+        let (dir, id, label, history) = self.domain.as_ref()?;
+        let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        if found.is_none() {
+            *found = engine::libmxl::ensure_output_domain(dir, *id, label, *history).ok();
+        }
+        *found
+    }
+
+    fn set_thru(&self, slot_key: &str, on: bool) -> Result<(), String> {
+        self.engine
+            .set_thru(slot_key, on)
+            .map_err(|e| e.to_string())
     }
 }
 

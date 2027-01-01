@@ -32,6 +32,7 @@ use crate::inputs::{
     slot_key, ActivationRequest, ConnectionPolicy, FlowAttach, InputError, Inputs,
     SenderLabelResolver, SlotView, MAX_TOTAL_CHANNELS, MIN_CHANNELS, SAMPLE_RATE,
 };
+use crate::senders::{self, PublishedSenders, ThruOutput};
 use crate::state::{self, SavedInputs};
 use crate::AppError;
 
@@ -130,6 +131,44 @@ pub fn receiver(node_label: &str, number: u32) -> Receiver {
     mxl_nmos::add_group_hint(&mut r.tags, node_label, "Audio");
     r.label = label;
     r
+}
+
+/// Only the receivers are saved: the senders' IS-05 state follows `thru` (3.4).
+fn receivers_only(all: Vec<mxl_nmos::SavedConnection>) -> Vec<mxl_nmos::SavedConnection> {
+    all.into_iter()
+        .filter(|c| c.role == Role::Receiver)
+        .collect()
+}
+
+/// IS-05 activation of a sender (SPECIFICATION.md 3.4): `master_enable` is the `thru`
+/// switch of the input. Only the own output flow may be activated.
+fn activate_sender(
+    inputs: &Inputs,
+    thru: Option<&dyn ThruOutput>,
+    published: &PublishedSenders,
+    a: &mxl_nmos::Activation,
+) -> Result<(), Rejected> {
+    // Saved states are not used: `thru` is the truth and the senders are made from it.
+    if a.cause == Cause::Restore {
+        return Ok(());
+    }
+    let p = senders::lock(published)
+        .get(&a.key)
+        .cloned()
+        .ok_or_else(|| Rejected(format!("{} is not a sender of this node", a.key)))?;
+    let thru = thru.ok_or_else(|| Rejected("there is no output domain".into()))?;
+    if a.master_enable && (a.mxl_domain_id != Some(p.domain) || a.mxl_flow_id != Some(p.flow)) {
+        return Err(Rejected(format!(
+            "{} can only be activated with its own output flow {} in the domain {}",
+            a.key, p.flow, p.domain
+        )));
+    }
+    thru.set_thru(&p.slot_key, a.master_enable)
+        .map_err(Rejected)?;
+    inputs
+        .set_thru(&p.slot_key, a.master_enable)
+        .map_err(|e| Rejected(e.to_string()))?;
+    Ok(())
 }
 
 /// Every child of `scan_path` with a readable `domain_def.json`, plus `own` (sorted by
@@ -234,6 +273,9 @@ pub struct Deps {
     pub policy: Arc<dyn ConnectionPolicy>,
     /// `None`: a [`QueryLabelResolver`] on the configured Query API, or none.
     pub labels: Option<Arc<dyn SenderLabelResolver>>,
+    /// The pass-through side of the NMOS senders (SPECIFICATION.md 3.4). `None`: no
+    /// senders.
+    pub thru: Option<Arc<dyn ThruOutput>>,
 }
 
 /// Why a slot could not be removed.
@@ -258,6 +300,8 @@ pub struct InputNode {
     node: Node,
     inputs: Arc<Inputs>,
     connections_path: PathBuf,
+    thru: Option<Arc<dyn ThruOutput>>,
+    senders: PublishedSenders,
 }
 
 impl InputNode {
@@ -283,6 +327,8 @@ impl InputNode {
             None => Arc::new(crate::inputs::NoLabels),
         });
         let node_label = settings.label.clone();
+        let thru = deps.thru;
+        let senders: PublishedSenders = PublishedSenders::default();
         let numbers: Vec<u32> = saved.slots.iter().map(|s| s.number).collect();
         let inputs = Arc::new(Inputs::new(
             saved,
@@ -293,17 +339,18 @@ impl InputNode {
         ));
 
         let on_activation = inputs.clone();
+        let sender_thru = thru.clone();
+        let sender_map = senders.clone();
         let saver = connections_path.clone();
         let scan = cfg.mxl_domain_scan_path.clone();
         let own = cfg.mxl_output_domain_dir.clone();
         let implementation = NodeImplementation::new(move |a| {
             let inputs = on_activation.clone();
+            let thru = sender_thru.clone();
+            let map = sender_map.clone();
             Box::pin(async move {
-                if a.role != Role::Receiver {
-                    return Err(Rejected(format!(
-                        "{} is not a receiver of this node",
-                        a.key
-                    )));
+                if a.role == Role::Sender {
+                    return activate_sender(&inputs, thru.as_deref(), &map, &a);
                 }
                 inputs
                     .activate(ActivationRequest {
@@ -320,7 +367,7 @@ impl InputNode {
         })
         .domains(move || scan_domains(&scan, own.as_deref()))
         .on_connections_changed(move |all| {
-            if let Err(e) = state::save_connections(&saver, &all) {
+            if let Err(e) = state::save_connections(&saver, &receivers_only(all)) {
                 tracing::error!("saving the IS-05 connections failed: {e}");
             }
         });
@@ -338,6 +385,8 @@ impl InputNode {
             node,
             inputs,
             connections_path,
+            thru,
+            senders,
         })
     }
 
@@ -376,11 +425,42 @@ impl InputNode {
             tracing::warn!("{key}: erasing the receiver failed: {e}");
         }
         self.save_connections();
+        self.sync_senders();
         Ok(())
     }
 
+    /// Bring the NMOS senders of the pass-through in line with the connected inputs
+    /// (SPECIFICATION.md 3.4): register, update and erase Source, Flow and Sender and
+    /// mirror `thru` into `master_enable`. Cheap and idempotent; called after every change
+    /// of the registry ([`InputNode::spawn_sender_sync`]).
+    pub fn sync_senders(&self) {
+        let Some(thru) = &self.thru else { return };
+        let wants = senders::plan(&self.inputs.snapshot(), thru.domain_id());
+        let label = self.node.settings().label.clone();
+        for e in senders::sync(&self.node, &self.senders, &label, &wants) {
+            tracing::warn!("{e}");
+        }
+    }
+
+    /// Run [`InputNode::sync_senders`] once and after every change of the input registry.
+    /// Needs the tokio runtime.
+    pub fn spawn_sender_sync(&self) -> tokio::task::JoinHandle<()> {
+        let node = self.clone();
+        let mut rx = self.inputs.subscribe();
+        tokio::spawn(async move {
+            loop {
+                node.sync_senders();
+                match rx.recv().await {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        })
+    }
+
     fn save_connections(&self) {
-        if let Err(e) = state::save_connections(&self.connections_path, &self.node.connections()) {
+        let all = receivers_only(self.node.connections());
+        if let Err(e) = state::save_connections(&self.connections_path, &all) {
             tracing::error!("saving the IS-05 connections failed: {e}");
         }
     }
@@ -388,7 +468,7 @@ impl InputNode {
     /// Re-apply the saved connections through the activation callback (G9).
     /// Connections that the callback refuses are logged and dropped.
     pub async fn restore(&self) {
-        let saved = state::load_connections(&self.connections_path);
+        let saved = receivers_only(state::load_connections(&self.connections_path));
         if saved.is_empty() {
             return;
         }
@@ -396,6 +476,7 @@ impl InputNode {
             tracing::warn!("saved connection of {key} not restored: {reason}");
         }
         self.save_connections();
+        self.sync_senders();
     }
 
     /// Bind the NMOS port. A failure is `AppError::Bind` (exit 75).
@@ -593,6 +674,7 @@ mod tests {
                 attach: Arc::new(FakeEngine::default()),
                 policy: Arc::new(AllowAll),
                 labels: None,
+                thru: None,
             },
         )
         .unwrap()
@@ -668,6 +750,7 @@ mod tests {
                 attach: Arc::new(NoEngine),
                 policy: Arc::new(AllowAll),
                 labels: None,
+                thru: None,
             },
         )
         .err()
