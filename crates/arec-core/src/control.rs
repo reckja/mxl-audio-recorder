@@ -59,6 +59,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+mod exports;
 mod monitoring;
 mod project;
 
@@ -485,6 +486,7 @@ pub struct Recorder {
     state_dir: PathBuf,
     library_dir: PathBuf,
     project: Mutex<ProjectStore>,
+    exports: crate::export::ExportManager,
     peaks: PeakCache,
     recording: Mutex<Option<RecordingJson>>,
     takes_total: AtomicU64,
@@ -517,6 +519,7 @@ impl Recorder {
                 attach: Arc::new(EngineAttach(engine.clone())),
                 policy: Arc::new(RecorderPolicy::new(engine.clone(), app.clone())),
                 labels: None,
+                thru: Some(Arc::new(EngineThru::new(cfg, engine.clone(), mxl.loaded))),
             },
         )?;
         let inputs = node.inputs().clone();
@@ -536,6 +539,10 @@ impl Recorder {
             tracing::error!("{e}; ring recording starts with its defaults");
             RingSettings::default()
         });
+        let exports = crate::export::ExportManager::new(
+            crate::export::ExportConfig::new(cfg.export_dir()),
+            Arc::new(exports::EngineProbe(engine.clone())),
+        );
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let (closing, _) = watch::channel(false);
         let status = Arc::new(engine.status());
@@ -556,6 +563,7 @@ impl Recorder {
             state_dir: cfg.state_dir.clone(),
             library_dir: cfg.library_dir.clone(),
             project: Mutex::new(project),
+            exports,
             peaks: PeakCache::new(cfg.state_dir.join("peaks")),
             recording: Mutex::new(None),
             takes_total: AtomicU64::new(0),
@@ -576,6 +584,12 @@ impl Recorder {
         });
         recorder.check_dirs();
         recorder.project_sync();
+        let weak = Arc::downgrade(&recorder);
+        recorder.exports.set_sink(Arc::new(move |v| {
+            if let Some(r) = weak.upgrade() {
+                r.publish(v);
+            }
+        }));
         let weak = Arc::downgrade(&recorder);
         recorder.app.set_metrics_provider(Arc::new(move || {
             weak.upgrade()
@@ -612,6 +626,8 @@ impl Recorder {
         let weak = Arc::downgrade(self);
         let rx = self.inputs.subscribe();
         tokio::spawn(input_events(weak, rx));
+        // NMOS senders of the pass-through (3.4): after the connections were restored.
+        self.node.spawn_sender_sync();
         self.spawn_autosave();
     }
 
@@ -1248,6 +1264,8 @@ impl Recorder {
                 tracing::warn!("the MediaMTX child did not stop within the shutdown timeout");
             }
         }
+        // A running export stops at its next block.
+        self.exports.shutdown();
         let running = lock(&self.recording).as_ref().map(|r| r.take_id.clone());
         let engine = self.engine.clone();
         let job = tokio::task::spawn_blocking(move || engine.shutdown());
@@ -1568,6 +1586,57 @@ fn sampler(weak: Weak<Recorder>) {
         let Some(r) = weak.upgrade() else { return };
         r.sample(tick);
         tick += 1;
+    }
+}
+
+/// The pass-through side of the NMOS senders: the own output domain and the engine's
+/// switch (SPECIFICATION.md 3.4).
+struct EngineThru {
+    engine: Arc<Engine>,
+    /// `MXL_OUTPUT_DOMAIN_DIR` (with the id and label the sink factory uses), only when
+    /// libmxl is loaded: without it nothing is written.
+    domain: Option<(PathBuf, Option<Uuid>, String, u64)>,
+    found: Mutex<Option<Uuid>>,
+}
+
+impl EngineThru {
+    fn new(cfg: &Settings, engine: Arc<Engine>, mxl_loaded: bool) -> Self {
+        let domain = cfg
+            .mxl_output_domain_dir
+            .clone()
+            .filter(|_| mxl_loaded)
+            .map(|dir| {
+                (
+                    dir,
+                    cfg.mxl_output_domain_id
+                        .as_deref()
+                        .and_then(|t| t.trim().parse::<Uuid>().ok()),
+                    cfg.nmos_label.clone().unwrap_or_else(|| "aRec".into()),
+                    cfg.mxl_history_duration_ns,
+                )
+            });
+        Self {
+            engine,
+            domain,
+            found: Mutex::new(None),
+        }
+    }
+}
+
+impl crate::senders::ThruOutput for EngineThru {
+    fn domain_id(&self) -> Option<Uuid> {
+        let (dir, id, label, history) = self.domain.as_ref()?;
+        let mut found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        if found.is_none() {
+            *found = engine::libmxl::ensure_output_domain(dir, *id, label, *history).ok();
+        }
+        *found
+    }
+
+    fn set_thru(&self, slot_key: &str, on: bool) -> Result<(), String> {
+        self.engine
+            .set_thru(slot_key, on)
+            .map_err(|e| e.to_string())
     }
 }
 

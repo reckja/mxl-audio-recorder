@@ -91,6 +91,27 @@ grey, orange, green, orange; red when `armedUnconnected` or `live.lastError` is 
 is one of `mono`, `stereo`, `3.0`, `4.0`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` (the ids of
 the prototype); it is `null` without a connection.
 
+## Export (backend only)
+
+Renders the project to audio files as a **job**. **Draft**, see SPECIFICATION.md 9.3 and 9.4 (German,
+normative). Edit mode only for creating a job (409 `show_mode`); reading, cancelling, deleting and
+downloading work in show mode too.
+
+| Request | Effect |
+|---|---|
+| `POST /api/v1/exports` | `{range, tracks? \| groupId?, bitDepth?, dither?, split?, container?, markers?, includeBad?, applyMuteSolo?, includeRunning?}`; 201 with the job. `range` is `{kind:"all"}`, `{kind:"free"\|"selection", a, b}` (frames), `{kind:"markers", from, to}` (marker ids) or `{kind:"sections", markers?}` |
+| `GET /api/v1/exports`, `GET /api/v1/exports/{id}` | the jobs (`state`: `queued`, `running`, `done`, `failed`, `cancelled`; `progress`, `files[]`, `skipped[]`, `error`) |
+| `POST /api/v1/exports/{id}/cancel` | cancel a queued or running job (409 `export_finished` when it has ended) |
+| `DELETE /api/v1/exports/{id}` | delete the job and its files (204) |
+| `GET /api/v1/exports/{id}/files/{name}` | one result file (`audio/wav`), only when the job is `done` (409 `export_not_done`) |
+| `GET /api/v1/exports/{id}/download` | all result files as a ZIP (stored, ZIP64 when needed), streamed |
+
+One job runs at a time in a worker thread with the lowest priority; at most 4 more wait (409
+`export_queue_full`). Output: one WAV/BWF file per track and section (or one mono file per channel with
+`split:"channel"`), 16 or 24 bit with TPDF dither, or 32 bit float; RF64 above 4 GiB minus 64 KiB. While a
+recording runs the export writes at most 16 MiB/s and pauses at a write-buffer fill of 0.5 (proposal,
+values `TODO_`). The WebSocket sends `{"type":"export","event":"state"|"progress","job":{...}}`.
+
 ## Project (editing, backend only)
 
 The non-destructive edit state: groups, tracks, clips, markers, range envelopes and take

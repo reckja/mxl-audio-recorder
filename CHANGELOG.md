@@ -17,6 +17,16 @@ versioning follows SemVer.
 - Monitoring over WebRTC: monitor session, WHEP exchange in the browser, keepalive, retry on 404 and 503,
   readable errors (`unsupported_format`, `monitor_limit`), downmix note and the mix the backend reports.
 
+### Added (milestone 11, export, backend only)
+- **Export jobs** (SPECIFICATION.md 9.3 and 9.4, proposal): `POST/GET /api/v1/exports`, `GET/DELETE
+  /api/v1/exports/{id}`, `POST .../cancel`, `GET .../files/{name}`, `GET .../download` (ZIP), WebSocket
+  message `export`. Renders the project (clips with source offset, channel offset, gain, fades, range
+  envelopes, mute/solo, good/bad) to BWF WAV with `bext` (time reference) and `iXML` (track and channel
+  names, Ambisonics fields), optional cue markers; RF64 above 4 GiB, 16/24 bit with TPDF dither or 32 bit
+  float, range or sections between markers, one file per track or per channel. Streaming in blocks of
+  16384 frames, one worker thread with low priority, rate limit and pause while recording, cancel, clean-up
+  after 24 h. New setting `EXPORT_DIR` (default `<LIBRARY_DIR>/.export`).
+
 ### Added (milestones 12 and 13, backend only)
 - **Ring recording** (SPECIFICATION.md 3.1, proposal): setting `{on, by, minutes, gb, protect}` in
   `STATE_DIR/ring.json`, `GET/PUT /api/v1/ring`; ring takes are written in sample-exact segments,
@@ -27,7 +37,14 @@ versioning follows SemVer.
 - **Pass-through** (3.4): `thru` per input (default on, PATCH, persistent, usable in show mode and
   while recording); an armed, connected input is written to an MXL flow in the own output domain
   (`MXL_OUTPUT_DOMAIN_DIR`) with the same sample indexes, in its own thread (recording untouched);
-  `thruLive` in the input, metrics `mxl_recorder_thru_*`. **No NMOS sender yet** (`TODO_`).
+  `thruLive` in the input, metrics `mxl_recorder_thru_*`.
+- **NMOS sender per connected input** (3.4, proposal, backend only): IS-04 Source, Flow and Sender in the
+  own output domain, label `<NMOS_LABEL> Ausgang N` (new label scheme, `TODO_` to confirm), ids stable
+  from `NMOS_SEED` and `out-<n>`; IS-05 `master_enable` mirrors `thru` in both directions (PATCH `thru`
+  sets `staged`/`active`, activating the sender switches `thru`; only the own output flow is accepted);
+  a changed channel count keeps the ids and updates the source channels and `mxl_flow_id`; the sender
+  is withdrawn on disconnect and on deleting the input; sender states are not saved in
+  `connections.json`.
 
 ### Fixed
 - The libmxl read path named the range `[start, start + count)` by `start`; libmxl names a range by

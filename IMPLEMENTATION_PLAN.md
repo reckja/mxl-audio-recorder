@@ -31,7 +31,7 @@ keinen Milestone.
 | 8 | Undo und Kürzel | Undo/Redo (nur Bearbeitung), frei belegbare Tastaturkürzel mit Lernmodus | Undo/Redo im Backend umgesetzt (12.7); Tastaturkürzel und Lernen offen |
 | 9 | Timeline/Timecode | LTC-Receiver | offen |
 | 10 | WebRTC | Mithören (Opus, MediaMTX, WHEP), Abhörmischung pro Sitzung (nur Kanalwahl), Downmix ab 3.0 nach BS.775 mit Preset-Format und `/downmix`-API, weicher Limiter nur im Hörzweig (8.1); Anzeige-Verzögerung Automatisch/An/Aus (8.1.1) | Backend umgesetzt (Abschnitt "Milestone 10, Stand"): Hörsitzungen, Downmix-Preset und `/downmix`-API, RTSP-Publish, WHEP-Proxy, eingebauter MediaMTX, Metriken. Offen: Oberfläche, Anzeige-Verzögerung (8.1.1), Hören aufgenommener Dateien, Ambisonics-Downmix |
-| 11 | Export und Projekt | BWF/RF64 Mehrkanal; Projekt als JSON plus Audio-ZIP, Import; Export-Dialog (Marker bis Marker, mehrere Abschnitte, Kopie, 9.1); Export während der Aufnahme im Edit-Mode, gedrosselt (9.2); Ambisonics-Name im iXML | offen |
+| 11 | Export und Projekt | BWF/RF64 Mehrkanal; Projekt als JSON plus Audio-ZIP, Import; Export-Dialog (Marker bis Marker, mehrere Abschnitte, Kopie, 9.1); Export während der Aufnahme im Edit-Mode, gedrosselt (9.2); Ambisonics-Name im iXML | Export-Renderer und Job-API im Backend umgesetzt (Abschnitt "Milestone 11, Stand (Export)"). Offen: Projekt als JSON plus Audio-ZIP, Import, Oberfläche |
 | 12 | Ringaufnahme | Segmente, Zeit-/Speicherlimit, Schutz guter Takes, Anzeige | Backend umgesetzt (Abschnitt "Milestone 12 und 13, Stand"): Engine, API, WebSocket, Persistenz, Metriken-Vorschlag. Offen: Web-UI-Anbindung, Schutz durch Marker/Auswahl (`TODO_`, Marker ab Milestone 5) |
 | 13 | Modi | Edit-Modus / Show-Modus (Sperren für Ringaufnahme, Marker löschen, Format, Bearbeiten während der Aufnahme, Export, Lernen); Durchschleifen pro Spur bedienbar im Show-Modus (3.4) | teilweise: Sperre der Ringaufnahme-Einstellung und bedienbares Durchschleifen umgesetzt (Abschnitt "Milestone 12 und 13, Stand"); die übrigen Sperren offen |
 | 14 | Lernen | Lernen für beliebige Funktionen, Liste, Doppelbelegung, JSON Export/Import, Web MIDI (6.7) | offen |
@@ -222,7 +222,7 @@ Annahmen und Abweichungen:
 | R4 | Einstellung gilt beim Start | Änderungen während eines Takes sind gesperrt (409), wie im Prototyp |
 | R5 | Löschen im Writer-Thread | Löschen grosser Dateien läuft im Writer-Thread (nicht im Audio-Thread); ein langsames Dateisystem kostet Ringpuffer-Reserve (2,7 s). Messung auf der Plattform: `TODO_` |
 | R6 | Absturz | Nur Ring-Takes werden beim Start wiederhergestellt; andere unvollständige Takes bleiben wie bisher (`TODO_`) |
-| R7 | Sender | **Lücke: kein NMOS-Sender je Spur.** Der MXL-Ausgangs-Flow wird geschrieben, aber nicht als IS-04 Source/Flow/Sender registriert und nicht per IS-05 steuerbar. Offen: Lebensdauer bei wechselnder Kanalzahl, Label, `master_enable` (soll den Schalter `thru` spiegeln), Abmeldung beim Entfernen. Vorlage: `outputs.rs` und `nmos.rs` im Audio Mixer |
+| R7 | Sender | **Umgesetzt (Branch `feat-sender`, Vorschlag)**: je verbundenem Eingang IS-04 Source/Flow/Sender in der Ausgangs-Domain (`src/senders.rs`, `InputNode::sync_senders`), Label `<NMOS_LABEL> Ausgang N`, IS-05 `master_enable` spiegelt `thru` in beiden Richtungen, Abmeldung beim Trennen und Löschen, bei Kanalzahl-Änderung bleiben Schlüssel und Ids, nur `mxl_flow_id` und Kanäle ändern sich (Vorlage: `outputs.rs` des Mixers). Annahmen: Sender existiert auch bei `thru` aus (sonst nicht wieder einschaltbar), `master_enable` ist der Schalter, nicht das Scharfsein; Sender-Zustände nicht in `connections.json`. Offen: `TODO_` Label bestätigen, Kanalnamen, Verhalten der Plattform bei verschwindendem Sender, Lasttest gegen nmos-cpp |
 | R8 | Abspielen | "Beim Abspielen kommt das Aufgenommene" braucht den Player (Milestones 7 bis 9), nicht umgesetzt |
 | R9 | Index-Konvention | libmxl benennt einen Bereich mit dem Index seines letzten Samples. Der bisherige Lese-Pfad (`MxlSource::read`) übergab `start`; aufgenommene Samples lagen damit 479 Samples vor ihrem Index. Korrigiert, mit Rampen-Test gesichert; die Test-Erzeuger (`engine_mxl.rs`, `e2e_mxl.rs`) schrieben mit derselben Verschiebung (periodisches Signal, von 479 mod 48 unbemerkt bei ganzen Blöcken) und sind angepasst. Der Mixer nutzt dieselbe Konvention im Quelltext (`[head - count, head)`): prüfen |
 ## Milestone 10, Stand (Backend, Mithören)
@@ -297,3 +297,24 @@ beim Überschreiben (3.3, immer Spur); Startindex eines später scharf geschalte
 Wellenform des laufenden Takes; `chOffset` in der Grenzprüfung; Zeit relativ zu einem Projektanfang in
 der Oberfläche; Import/Export des Projekts mit Audio-ZIP (9, V10); Export selbst (eigener PR, Milestone 11);
 Anbindung der Oberfläche (eigener PR); Schutz guter Takes bei gemischtem Clip-Status (5.1, Ringaufnahme).
+
+## Milestone 11, Stand (Export)
+
+Umgesetzt im Branch `feat-export` (Backend, ohne `web/`), Spezifikation zuerst (9.3, 9.4, 11, 12.3):
+`crates/arec-core/src/export/` (`plan.rs` Dateiliste und Namen, `render.rs` Mischen in Blöcken,
+`wavout.rs` BWF/RF64, Quantisierung, `jobs.rs` Warteschlange und Arbeits-Thread, `zip.rs`, `live.rs` laufender
+Take), `control/exports.rs`, Routen in `api.rs`, Tests `export/tests.rs` und `export_api_tests.rs`.
+
+Annahmen (Vorschlag, nicht bestätigt, Details in SPECIFICATION.md 9.3 und 9.4):
+
+| Nr. | Thema | Annahme |
+|---|---|---|
+| E1 | Ausgabe | Je Spur und Abschnitt eine Datei (Kanäle der Spur), wahlweise je Kanal eine Mono-Datei; 24 Bit Vorgabe (Prototyp), 16 und 32 Float wählbar; TPDF-Dither bei 16 und 24 Bit |
+| E2 | Signalweg | Schlechte Clips und Clips mit `muted` entfallen (`includeBad` schaltet schlechte ein); Überlappung addiert; Hüllkurven `envs` nach den Clip-Werten; `chOffset` verschiebt das Quellfenster des Kanals; Spuren ohne Hörbarkeit (Mute, Solo) werden nicht geschrieben |
+| E3 | Kanalmaske und Namen | Maske nur für 3.0, 4.0 Quadro und 5.1; 7.1 und die Höhenformate ohne Maske (die Spec-Reihenfolge passt zu keiner Maske); Höhenkanäle `H1` bis `H4`; iXML-Felder für Ambisonics als `USER`-Block (`AREC_...`) |
+| E4 | Jobs | Ein Job zugleich, 4 wartende; Ablage `EXPORT_DIR` (Standard `<LIBRARY_DIR>/.export`); 24 h Aufbewahrung; nach Neustart `failed`/`interrupted` |
+| E5 | Drosselung (9.2) | `nice` 19 und E/A-Klasse idle; beim Aufnehmen 16 MiB/s und Pause ab Füllstand 0,5 bis unter 0,25; Werte `TODO_` (Messung) |
+| E6 | Laufender Take | Virtuelle Clips (12.7), Dauer höchstens die im Dateikopf bereits eingetragenen Frames (Kopf etwa sekündlich aktualisiert) |
+
+Nicht umgesetzt: Normalisieren im Export (wirkt über `gainDb`), Marker als CSV, Projekt-JSON mit Audio-ZIP,
+Import, Oberfläche. Nicht gemessen: Durchsatz und Einfluss auf die Aufnahme mit echtem libmxl auf der Plattform.

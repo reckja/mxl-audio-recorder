@@ -70,6 +70,7 @@ pub fn router(recorder: Arc<Recorder>, token: Option<Secret>) -> Router {
         )
         .route("/takes/{id}/peaks", get(get_peaks))
         .merge(project_routes())
+        .merge(export_routes())
         .route("/monitor", get(get_monitor))
         .route(
             "/monitor/{session}",
@@ -281,6 +282,151 @@ async fn delete_take(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusC
 }
 
 // ---- project (12.7) -------------------------------------------------------------------
+
+fn export_routes() -> Router<Arc<Recorder>> {
+    Router::new()
+        .route("/exports", get(list_exports).post(create_export))
+        .route("/exports/{id}", get(get_export).delete(delete_export))
+        .route("/exports/{id}/cancel", post(cancel_export))
+        .route("/exports/{id}/files/{name}", get(export_file))
+        .route("/exports/{id}/download", get(export_download))
+}
+
+async fn create_export(State(r): Rec, bytes: Bytes) -> ApiResult<(StatusCode, Json<Value>)> {
+    let job = r.export_create(&bytes)?;
+    Ok((StatusCode::CREATED, Json(json!(job))))
+}
+
+async fn list_exports(State(r): Rec) -> Json<Value> {
+    Json(json!({"exports": r.export_list()}))
+}
+
+async fn get_export(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(r.export_get(&id)?)))
+}
+
+async fn cancel_export(State(r): Rec, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(r.export_cancel(&id)?)))
+}
+
+async fn delete_export(State(r): Rec, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    r.export_delete(&id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A body fed by a blocking job through a small bounded channel: memory stays bounded and a
+/// client that goes away stops the job.
+fn blocking_body(
+    job: impl FnOnce(&mut ChanWriter, &dyn Fn() -> bool) -> std::io::Result<()> + Send + 'static,
+) -> axum::body::Body {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    tokio::task::spawn_blocking(move || {
+        let mut w = ChanWriter {
+            tx: tx.clone(),
+            buf: Vec::with_capacity(CHUNK),
+        };
+        let gone = || tx.is_closed();
+        let r = job(&mut w, &gone).and_then(|()| w.flush_chunk());
+        if let Err(e) = r {
+            let _ = tx.blocking_send(Err(e));
+        }
+    });
+    axum::body::Body::from_stream(futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }))
+}
+
+const CHUNK: usize = 256 * 1024;
+
+struct ChanWriter {
+    tx: tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,
+    buf: Vec<u8>,
+}
+
+impl ChanWriter {
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let b = Bytes::from(std::mem::replace(&mut self.buf, Vec::with_capacity(CHUNK)));
+        self.tx
+            .blocking_send(Ok(b))
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+impl std::io::Write for ChanWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= CHUNK {
+            self.flush_chunk()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn export_file(
+    State(r): Rec,
+    Path((id, name)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let (path, len) = r.export_file(&id, &name)?;
+    let body = blocking_body(move |w, gone| {
+        use std::io::{Read, Write};
+        let mut f = std::fs::File::open(path)?;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if gone() {
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
+            }
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                return Ok(());
+            }
+            w.write_all(&buf[..n])?;
+        }
+    });
+    Ok(attachment("audio/wav", &name, Some(len), body))
+}
+
+async fn export_download(State(r): Rec, Path(id): Path<String>) -> ApiResult<Response> {
+    let entries = r.export_zip(&id)?;
+    let body = blocking_body(move |w, gone| crate::export::zip::write_zip(w, &entries, gone));
+    Ok(attachment(
+        "application/zip",
+        &format!("export-{}.zip", &id[..8.min(id.len())]),
+        None,
+        body,
+    ))
+}
+
+/// File names are restricted to `A-Za-z0-9äöüÄÖÜ_.-` (SPECIFICATION.md 9.3), so the
+/// quoted name needs no escaping; others are replaced to be safe.
+fn attachment(ct: &'static str, name: &str, len: Option<u64>, body: axum::body::Body) -> Response {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut resp = Response::new(body);
+    let h = resp.headers_mut();
+    h.insert("content-type", axum::http::HeaderValue::from_static(ct));
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{safe}\"")) {
+        h.insert("content-disposition", v);
+    }
+    if let Some(n) = len {
+        h.insert("content-length", axum::http::HeaderValue::from(n));
+    }
+    resp
+}
 
 fn project_routes() -> Router<Arc<Recorder>> {
     Router::new()
