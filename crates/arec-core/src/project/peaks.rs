@@ -56,7 +56,10 @@ pub fn wav_info(path: &Path) -> Result<WavInfo, PeakError> {
     let mut head = [0u8; 12];
     f.read_exact(&mut head).map_err(io)?;
     if &head[0..4] != b"RIFF" && &head[0..4] != b"RF64" || &head[8..12] != b"WAVE" {
-        return Err(PeakError::Invalid(format!("{} is not a WAV file", path.display())));
+        return Err(PeakError::Invalid(format!(
+            "{} is not a WAV file",
+            path.display()
+        )));
     }
     let mut pos = 12u64;
     let mut float_mono = false;
@@ -99,17 +102,32 @@ pub fn wav_info(path: &Path) -> Result<WavInfo, PeakError> {
         }
         pos = body + size + (size % 2);
     }
-    Err(PeakError::Invalid(format!("{} has no audio data", path.display())))
+    Err(PeakError::Invalid(format!(
+        "{} has no audio data",
+        path.display()
+    )))
 }
 
 /// Read `n` frames from `first` of a WAV file into `buf` (cleared first).
-fn read_frames(f: &mut File, info: &WavInfo, first: u64, n: usize, buf: &mut Vec<f32>) -> std::io::Result<()> {
+fn read_frames(
+    f: &mut File,
+    info: &WavInfo,
+    first: u64,
+    n: usize,
+    buf: &mut Vec<f32>,
+) -> std::io::Result<()> {
     let n = n.min(info.frames.saturating_sub(first) as usize);
     let mut bytes = vec![0u8; n * 4];
     f.seek(SeekFrom::Start(info.data_offset + first * 4))?;
     f.read_exact(&mut bytes)?;
     buf.clear();
-    buf.extend(bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+    buf.extend(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c)),
+    );
     Ok(())
 }
 
@@ -131,7 +149,11 @@ fn build_blocks(path: &Path, info: &WavInfo) -> Result<Blocks, PeakError> {
     while at < info.frames {
         read_frames(&mut f, info, at, chunk, &mut buf).map_err(io)?;
         for b in buf.chunks(BLOCK as usize) {
-            let (lo, hi) = b.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &s| (lo.min(s), hi.max(s)));
+            let (lo, hi) = b
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &s| {
+                    (lo.min(s), hi.max(s))
+                });
             min.push(lo);
             max.push(hi);
         }
@@ -140,7 +162,11 @@ fn build_blocks(path: &Path, info: &WavInfo) -> Result<Blocks, PeakError> {
             break;
         }
     }
-    Ok(Blocks { frames: info.frames, min, max })
+    Ok(Blocks {
+        frames: info.frames,
+        min,
+        max,
+    })
 }
 
 fn encode(b: &Blocks, file_len: u64) -> Vec<u8> {
@@ -159,7 +185,9 @@ fn decode(bytes: &[u8], file_len: u64) -> Option<Blocks> {
     if bytes.len() < 32 || &bytes[0..8] != MAGIC {
         return None;
     }
-    let rd = |o: usize| -> Option<u64> { Some(u64::from_le_bytes(bytes.get(o..o + 8)?.try_into().ok()?)) };
+    let rd = |o: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(bytes.get(o..o + 8)?.try_into().ok()?))
+    };
     if rd(8)? != file_len {
         return None;
     }
@@ -168,7 +196,8 @@ fn decode(bytes: &[u8], file_len: u64) -> Option<Blocks> {
     if bytes.len() != 32 + n * 8 {
         return None;
     }
-    let f = |i: usize| f32::from_le_bytes(bytes[32 + i * 4..36 + i * 4].try_into().expect("4 bytes"));
+    let f =
+        |i: usize| f32::from_le_bytes(bytes[32 + i * 4..36 + i * 4].try_into().expect("4 bytes"));
     Some(Blocks {
         frames,
         min: (0..n).map(f).collect(),
@@ -184,10 +213,19 @@ pub struct PeakCache {
 
 impl PeakCache {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        PeakCache { dir: dir.into(), mem: Mutex::new(HashMap::new()) }
+        PeakCache {
+            dir: dir.into(),
+            mem: Mutex::new(HashMap::new()),
+        }
     }
 
-    fn blocks(&self, take: &str, file: &TakeFileJson, path: &Path, info: &WavInfo) -> Result<Arc<Blocks>, PeakError> {
+    fn blocks(
+        &self,
+        take: &str,
+        file: &TakeFileJson,
+        path: &Path,
+        info: &WavInfo,
+    ) -> Result<Arc<Blocks>, PeakError> {
         let key = (take.to_string(), file.file.clone());
         if let Some(b) = self.mem.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             if b.frames == info.frames {
@@ -195,7 +233,10 @@ impl PeakCache {
             }
         }
         let side = self.dir.join(take).join(format!("{}.pk", file.file));
-        let blocks = match std::fs::read(&side).ok().and_then(|b| decode(&b, info.file_len)) {
+        let blocks = match std::fs::read(&side)
+            .ok()
+            .and_then(|b| decode(&b, info.file_len))
+        {
             Some(b) => b,
             None => {
                 let b = build_blocks(path, info)?;
@@ -215,7 +256,10 @@ impl PeakCache {
 
     /// Forget a take (it was deleted).
     pub fn forget(&self, take: &str) {
-        self.mem.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| k.0 != take);
+        self.mem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| k.0 != take);
         let _ = std::fs::remove_dir_all(self.dir.join(take));
     }
 }
@@ -237,9 +281,15 @@ pub struct Peaks {
 
 /// The parts of one channel in order, each with its place in the take (frames from its start).
 fn parts<'a>(take: &'a TakeJson, slot: &str, channel: u64) -> Vec<(&'a TakeFileJson, i64)> {
-    let mut v: Vec<&TakeFileJson> = take.files.iter().filter(|f| f.slot == slot && f.channel == channel).collect();
+    let mut v: Vec<&TakeFileJson> = take
+        .files
+        .iter()
+        .filter(|f| f.slot == slot && f.channel == channel)
+        .collect();
     v.sort_by_key(|f| f.part);
-    v.into_iter().map(|f| (f, f.start_index as i64 - take.start_index as i64)).collect()
+    v.into_iter()
+        .map(|f| (f, f.start_index as i64 - take.start_index as i64))
+        .collect()
 }
 
 /// Length of a channel in take time: up to the end of its last part.
@@ -265,11 +315,16 @@ pub fn columns(
         return Err(PeakError::Incomplete);
     }
     if columns == 0 || columns > MAX_COLUMNS {
-        return Err(PeakError::Invalid(format!("columns must be from 1 to {MAX_COLUMNS}")));
+        return Err(PeakError::Invalid(format!(
+            "columns must be from 1 to {MAX_COLUMNS}"
+        )));
     }
     let ps = parts(take, slot, channel);
     if ps.is_empty() {
-        return Err(PeakError::NotFound(format!("take {} has no channel {channel} of {slot}", take.id)));
+        return Err(PeakError::NotFound(format!(
+            "take {} has no channel {channel} of {slot}",
+            take.id
+        )));
     }
     let end = channel_end(take, slot, channel).unwrap_or(0);
     let from = from.unwrap_or(0);
@@ -278,8 +333,10 @@ pub fn columns(
         return Err(PeakError::Invalid("the range needs 0 <= from < to".into()));
     }
     let len = (to - from) as u64;
-    let col_of = |t: i64| -> usize { ((((t - from) as u128) * columns as u128) / len as u128) as usize };
-    let col_start = |c: usize| -> i64 { from + ((c as u128 * len as u128) / columns as u128) as i64 };
+    let col_of =
+        |t: i64| -> usize { ((((t - from) as u128) * columns as u128) / len as u128) as usize };
+    let col_start =
+        |c: usize| -> i64 { from + ((c as u128 * len as u128) / columns as u128) as i64 };
     let mut min = vec![f32::INFINITY; columns];
     let mut max = vec![f32::NEG_INFINITY; columns];
     let mut covered = vec![0u64; columns];
@@ -362,10 +419,20 @@ pub fn columns(
 
 /// The highest absolute sample value of a channel in `[from, to)` (frames from the take
 /// start). Frames outside the files count as silence. `None` if a file cannot be read.
-pub fn peak_in_range(library_dir: &Path, take: &TakeJson, slot: &str, channel: u64, from: i64, to: i64) -> Option<f32> {
+pub fn peak_in_range(
+    library_dir: &Path,
+    take: &TakeJson,
+    slot: &str,
+    channel: u64,
+    from: i64,
+    to: i64,
+) -> Option<f32> {
     let mut peak = 0f32;
     for (file, part_start) in parts(take, slot, channel) {
-        let (lo, hi) = (from.max(part_start), to.min(part_start + file.frames as i64));
+        let (lo, hi) = (
+            from.max(part_start),
+            to.min(part_start + file.frames as i64),
+        );
         if lo >= hi {
             continue;
         }
@@ -400,7 +467,11 @@ mod tests {
         let mut files = Vec::new();
         let mut at = slot_start;
         for (i, samples) in parts.iter().enumerate() {
-            let name = if i == 0 { "in-1_01.wav".to_string() } else { format!("in-1_01_p{}.wav", i + 1) };
+            let name = if i == 0 {
+                "in-1_01.wav".to_string()
+            } else {
+                format!("in-1_01_p{}.wav", i + 1)
+            };
             let meta = WavMeta {
                 start_index: at,
                 channel_name: "Ch".into(),
@@ -443,7 +514,15 @@ mod tests {
     fn a_known_file_gives_exact_min_and_max_per_column() {
         let root = tempfile::tempdir().unwrap();
         // 4000 frames: 0..1000 = 0.5, 1000..2000 = -0.25, 2000..4000 = 0.0 except one spike.
-        let mut s = ramp(4000, |i| if i < 1000 { 0.5 } else if i < 2000 { -0.25 } else { 0.0 });
+        let mut s = ramp(4000, |i| {
+            if i < 1000 {
+                0.5
+            } else if i < 2000 {
+                -0.25
+            } else {
+                0.0
+            }
+        });
         s[3000] = -0.75;
         let take = write_take(root.path(), 100, 100, &[s]);
         let cache = PeakCache::new(root.path().join("peaks"));
@@ -452,8 +531,21 @@ mod tests {
         assert_eq!(p.min, [0.5, -0.25, 0.0, -0.75]);
         assert_eq!(p.max, [0.5, -0.25, 0.0, 0.0]);
         // A window and more columns than frames per column of one: still exact.
-        let p = columns(&cache, root.path(), &take, "in-1", 1, Some(900), Some(1100), 2).unwrap();
-        assert_eq!((p.min.clone(), p.max.clone()), (vec![0.5, -0.25], vec![0.5, -0.25]));
+        let p = columns(
+            &cache,
+            root.path(),
+            &take,
+            "in-1",
+            1,
+            Some(900),
+            Some(1100),
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            (p.min.clone(), p.max.clone()),
+            (vec![0.5, -0.25], vec![0.5, -0.25])
+        );
         assert_eq!(p.frames_per_column, 100.0);
     }
 
@@ -461,14 +553,39 @@ mod tests {
     fn parts_are_joined_and_a_late_start_counts_as_silence() {
         let root = tempfile::tempdir().unwrap();
         // The slot starts 1000 frames after the take; two parts of 1000 frames.
-        let take = write_take(root.path(), 100, 1100, &[ramp(1000, |_| 0.5), ramp(1000, |_| -0.5)]);
+        let take = write_take(
+            root.path(),
+            100,
+            1100,
+            &[ramp(1000, |_| 0.5), ramp(1000, |_| -0.5)],
+        );
         let cache = PeakCache::new(root.path().join("peaks"));
-        let p = columns(&cache, root.path(), &take, "in-1", 1, Some(0), Some(3000), 3).unwrap();
+        let p = columns(
+            &cache,
+            root.path(),
+            &take,
+            "in-1",
+            1,
+            Some(0),
+            Some(3000),
+            3,
+        )
+        .unwrap();
         // Column 0 (0..1000): before the file = 0; column 1: part 1; column 2: part 2.
         assert_eq!(p.min, [0.0, 0.5, -0.5]);
         assert_eq!(p.max, [0.0, 0.5, -0.5]);
         // A column that is only partly covered includes silence.
-        let p = columns(&cache, root.path(), &take, "in-1", 1, Some(500), Some(1500), 1).unwrap();
+        let p = columns(
+            &cache,
+            root.path(),
+            &take,
+            "in-1",
+            1,
+            Some(500),
+            Some(1500),
+            1,
+        )
+        .unwrap();
         assert_eq!((p.min[0], p.max[0]), (0.0, 0.5));
         assert_eq!(channel_end(&take, "in-1", 1), Some(3000));
     }
@@ -477,7 +594,12 @@ mod tests {
     fn long_ranges_use_the_cache_and_match_the_direct_reading() {
         let root = tempfile::tempdir().unwrap();
         let n = 100_000;
-        let take = write_take(root.path(), 0, 0, &[ramp(n, |i| ((i % 5000) as f32 / 5000.0) - 0.5)]);
+        let take = write_take(
+            root.path(),
+            0,
+            0,
+            &[ramp(n, |i| ((i % 5000) as f32 / 5000.0) - 0.5)],
+        );
         let cache = PeakCache::new(root.path().join("peaks"));
         // 10 columns of 10000 frames: the cached path (>= 4096 frames per column).
         let p = columns(&cache, root.path(), &take, "in-1", 1, None, None, 10).unwrap();
@@ -490,12 +612,26 @@ mod tests {
         }
         // The side file exists and a second call (new cache object) reads it.
         assert!(root.path().join("peaks/t1/in-1_01.wav.pk").exists());
-        let again = columns(&PeakCache::new(root.path().join("peaks")), root.path(), &take, "in-1", 1, None, None, 10).unwrap();
+        let again = columns(
+            &PeakCache::new(root.path().join("peaks")),
+            root.path(),
+            &take,
+            "in-1",
+            1,
+            None,
+            None,
+            10,
+        )
+        .unwrap();
         assert_eq!(again, p);
         // A changed file length invalidates the side file.
         let wav = root.path().join("t1/in-1_01.wav");
         let info = wav_info(&wav).unwrap();
-        assert!(decode(&std::fs::read(root.path().join("peaks/t1/in-1_01.wav.pk")).unwrap(), info.file_len + 1).is_none());
+        assert!(decode(
+            &std::fs::read(root.path().join("peaks/t1/in-1_01.wav.pk")).unwrap(),
+            info.file_len + 1
+        )
+        .is_none());
         cache.forget("t1");
         assert!(!root.path().join("peaks/t1").exists());
     }
@@ -505,15 +641,35 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let take = write_take(root.path(), 0, 0, &[ramp(100, |_| 0.1)]);
         let cache = PeakCache::new(root.path().join("peaks"));
-        let run = |slot: &str, ch, from, to, cols| columns(&cache, root.path(), &take, slot, ch, from, to, cols);
-        assert!(matches!(run("in-1", 1, None, None, 0), Err(PeakError::Invalid(_))));
-        assert!(matches!(run("in-1", 1, None, None, MAX_COLUMNS + 1), Err(PeakError::Invalid(_))));
-        assert!(matches!(run("in-1", 1, Some(50), Some(50), 4), Err(PeakError::Invalid(_))));
-        assert!(matches!(run("in-9", 1, None, None, 4), Err(PeakError::NotFound(_))));
-        assert!(matches!(run("in-1", 2, None, None, 4), Err(PeakError::NotFound(_))));
+        let run = |slot: &str, ch, from, to, cols| {
+            columns(&cache, root.path(), &take, slot, ch, from, to, cols)
+        };
+        assert!(matches!(
+            run("in-1", 1, None, None, 0),
+            Err(PeakError::Invalid(_))
+        ));
+        assert!(matches!(
+            run("in-1", 1, None, None, MAX_COLUMNS + 1),
+            Err(PeakError::Invalid(_))
+        ));
+        assert!(matches!(
+            run("in-1", 1, Some(50), Some(50), 4),
+            Err(PeakError::Invalid(_))
+        ));
+        assert!(matches!(
+            run("in-9", 1, None, None, 4),
+            Err(PeakError::NotFound(_))
+        ));
+        assert!(matches!(
+            run("in-1", 2, None, None, 4),
+            Err(PeakError::NotFound(_))
+        ));
         let mut running = take.clone();
         running.complete = false;
-        assert_eq!(columns(&cache, root.path(), &running, "in-1", 1, None, None, 4), Err(PeakError::Incomplete));
+        assert_eq!(
+            columns(&cache, root.path(), &running, "in-1", 1, None, None, 4),
+            Err(PeakError::Incomplete)
+        );
     }
 
     #[test]
@@ -522,16 +678,30 @@ mod tests {
         let mut s = ramp(2000, |_| 0.1);
         s[1500] = -0.8;
         let take = write_take(root.path(), 10, 10, &[s]);
-        assert_eq!(peak_in_range(root.path(), &take, "in-1", 1, 0, 2000), Some(0.8));
-        assert_eq!(peak_in_range(root.path(), &take, "in-1", 1, 0, 1000), Some(0.1));
-        assert_eq!(peak_in_range(root.path(), &take, "in-1", 1, 5000, 6000), Some(0.0));
+        assert_eq!(
+            peak_in_range(root.path(), &take, "in-1", 1, 0, 2000),
+            Some(0.8)
+        );
+        assert_eq!(
+            peak_in_range(root.path(), &take, "in-1", 1, 0, 1000),
+            Some(0.1)
+        );
+        assert_eq!(
+            peak_in_range(root.path(), &take, "in-1", 1, 5000, 6000),
+            Some(0.0)
+        );
     }
 
     #[test]
     fn a_wav_from_hound_and_one_that_is_not_float_mono() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("h.wav");
-        let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
         let mut w = hound::WavWriter::create(&p, spec).unwrap();
         for i in 0..50 {
             w.write_sample(i as f32).unwrap();
@@ -539,7 +709,12 @@ mod tests {
         w.finalize().unwrap();
         assert_eq!(wav_info(&p).unwrap().frames, 50);
         let q = dir.path().join("s.wav");
-        let spec = hound::WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut w = hound::WavWriter::create(&q, spec).unwrap();
         w.write_sample(1i16).unwrap();
         w.write_sample(1i16).unwrap();

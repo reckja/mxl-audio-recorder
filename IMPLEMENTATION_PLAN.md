@@ -25,10 +25,10 @@ keinen Milestone.
 | 2 | NMOS | Receiver (Eingangs-Slot ohne feste Kanalzahl, Format aus der Verbindung, SPECIFICATION 3.6) und Sender je Spur, Health/Metrics/Shutdown vollständig | in Arbeit: **Receiver-Teil umgesetzt** (Slot-Registry, IS-04/IS-05, Registrierung, Persistenz, `/readyz`, Shutdown; Abschnitt "Milestone 2, Stand"). Engine angebunden in Milestone 3. Offen: Sender je Spur |
 | 3 | API + WebSocket | Transport, Meter, Live-Peaks | Backend umgesetzt (Abschnitt "Milestone 3, Stand"): Verdrahtung, REST-API (Entwurf, SPECIFICATION 12.2), WebSocket, Persistenz, `/readyz`, `/metrics`. Offen: Authentisierung (`TODO_`), Bestätigung der Namen |
 | 4 | Web-UI | Anbindung des Prototyps in `web/` (Prototyp simuliert alles) | offen |
-| 5 | Takes | Take-Dialog mit Namensvorschlag, Take-Automatik, Bibliothek, Marker; Clip-Status gut/schlecht pro Clip (5.1), Take aus der Library zurück auf die Timeline (5.2), Seitenpanel | offen |
-| 6 | Spuren und Formate | Gruppe/Spur erstellen, Farben, Formate inkl. 3.0, 4.0 Quadro, 4.0 Ambisonics, 7.1, 7.1.4 (2.1), CSV-Namen mit Spalte Format (Export/Import), Spurliste breiter und per Ziehen einstellbar, Gruppenbalken | offen |
-| 7 | Schnitt und Auswahl | Cut/Edit nicht-destruktiv, Auswahlmodell (Klick, Shift, Strg, Rechteck), Stufen Gruppe/Block/Kanal, Verschieben auch auf andere Spuren (Kanalzeilen als Ziel, Strg-Ziehen kopiert, verweigerter Drop); Schnittcursor getrennt vom Aufnahmekopf im Edit-Mode (6.5); Bereich mit Gain-/Fade-Griffen und Loop (4.1) | offen |
-| 8 | Undo und Kürzel | Undo/Redo (nur Bearbeitung), frei belegbare Tastaturkürzel mit Lernmodus | offen |
+| 5 | Takes | Take-Dialog mit Namensvorschlag, Take-Automatik, Bibliothek, Marker; Clip-Status gut/schlecht pro Clip (5.1), Take aus der Library zurück auf die Timeline (5.2), Seitenpanel | Backend teilweise umgesetzt (Abschnitt "Milestones 5 bis 8, Stand"): Take-Eigenschaften, Marker, Clip-Status, Timeline. Offen: Take-Automatik aus, Oberfläche |
+| 6 | Spuren und Formate | Gruppe/Spur erstellen, Farben, Formate inkl. 3.0, 4.0 Quadro, 4.0 Ambisonics, 7.1, 7.1.4 (2.1), CSV-Namen mit Spalte Format (Export/Import), Spurliste breiter und per Ziehen einstellbar, Gruppenbalken | Backend teilweise (Gruppen, Spurfarbe, Reihenfolge); offen: CSV, Formatwahl für nicht verbundene Slots, Oberfläche |
+| 7 | Schnitt und Auswahl | Cut/Edit nicht-destruktiv, Auswahlmodell (Klick, Shift, Strg, Rechteck), Stufen Gruppe/Block/Kanal, Verschieben auch auf andere Spuren (Kanalzeilen als Ziel, Strg-Ziehen kopiert, verweigerter Drop); Schnittcursor getrennt vom Aufnahmekopf im Edit-Mode (6.5); Bereich mit Gain-/Fade-Griffen und Loop (4.1) | Backend umgesetzt (Abschnitt "Milestones 5 bis 8, Stand"): Kommandos mit Stufen, Verschieben auf andere Spuren und Kanalzeilen, Bereichsbefehle, Hüllkurven. Offen: Oberfläche, Schnittcursor (nur Oberfläche) |
+| 8 | Undo und Kürzel | Undo/Redo (nur Bearbeitung), frei belegbare Tastaturkürzel mit Lernmodus | Undo/Redo im Backend umgesetzt (12.7); Tastaturkürzel und Lernen offen |
 | 9 | Timeline/Timecode | LTC-Receiver | offen |
 | 10 | WebRTC | Mithören (Opus, MediaMTX, WHEP), Abhörmischung pro Sitzung (nur Kanalwahl), Downmix ab 3.0 nach BS.775 mit Preset-Format und `/downmix`-API, weicher Limiter nur im Hörzweig (8.1); Anzeige-Verzögerung Automatisch/An/Aus (8.1.1) | Backend umgesetzt (Abschnitt "Milestone 10, Stand"): Hörsitzungen, Downmix-Preset und `/downmix`-API, RTSP-Publish, WHEP-Proxy, eingebauter MediaMTX, Metriken. Offen: Oberfläche, Anzeige-Verzögerung (8.1.1), Hören aufgenommener Dateien, Ambisonics-Downmix |
 | 11 | Export und Projekt | BWF/RF64 Mehrkanal; Projekt als JSON plus Audio-ZIP, Import; Export-Dialog (Marker bis Marker, mehrere Abschnitte, Kopie, 9.1); Export während der Aufnahme im Edit-Mode, gedrosselt (9.2); Ambisonics-Name im iXML | offen |
@@ -235,3 +235,33 @@ Nicht getestet: echter Browser und ICE (kein WebRTC-Client im Test; geprüft bis
 Latenz im Betrieb, Ende-zu-Ende mit echtem libmxl (`MXL_LIB_PATH`; die Engine-Seite ist die der Aufnahme und dort
 getestet), geteilter MediaMTX der Plattform, das Image (Docker-Daemon lokal nicht verfügbar; die CI baut es und
 prüft `/api/v1/monitor` und WHEP 404).
+
+## Milestones 5 bis 8, Stand (Schnittmodell im Backend)
+
+Umgesetzt im Branch `feat-edit` (ohne `web/`): Modul `crates/arec-core/src/project/` (`model`, `ops`,
+`history`, `store`, `source`, `peaks`), `control/project.rs`, Routen in `api.rs`, Tests in
+`project/tests.rs` (Kommandos, Undo/Redo-Eigenschaft über zufällige Kommandofolgen, Datei) und
+`project_api_tests.rs` (REST und WebSocket gegen Port 0, Neustart, Wellenform gegen bekannte WAV).
+Die Spezifikation (12.7, Änderungen in 3.3, 6, 10, 12.2, 12.4, 12.5, 15) wurde vor dem Code geändert.
+Betroffen: Milestone 5 (Take-Eigenschaften, Clip-Status, Take auf die Timeline), 6 (Gruppen, Spuren),
+7 (Schnitt, Auswahlstufen, Bereich), 8 (Undo/Redo), teilweise 13 (Sperre im Show-Modus) und die
+Grundlage für 11 (Export: je Clip `sources[]`, Offset, Länge, Position, Gain, Fades, Status, Mute/Solo je Spur).
+
+Annahmen und Abweichungen (Vorschlag, nicht bestätigt):
+
+| Nr. | Thema | Annahme |
+|---|---|---|
+| C1 | Speicherformat | Begriffe und Feldnamen wie `web/src/project.ts`; der Prototyp-Export ist **nicht** unverändert importierbar: Zeit in Frames statt Sekunden, Spur = Eingang (`armed`, `thru`, `monitor`, `kind`, `input`, `conn`, `be` entfallen, `nmos` heisst `nmosId`), `takes[]` nur als Überlagerung der Bibliothek, neu `envs[]` und `nextId`. Die Umrechnung ist Sache der Oberfläche |
+| C2 | Undo | Schritte als Änderung der betroffenen Objekte (vorher/nachher), nicht als Momentaufnahme: Rückgängig berührt nie eine Aufnahme; 200 Schritte, im Speicher; `coalesce`-Schlüssel innerhalb 1 s = ein Schritt. Nicht rückgängig: Mute, Solo, Auf-/Einklappen, Import, Angleichen der Spuren an die Eingänge |
+| C3 | Überlappung | Geprüft für jeden geänderten Clip (gemeinsame Kanalzeile, zeitlich überschneidend: 409 `target_busy`). Der Überschreib-Schnitt beim Stop ist davon ausgenommen; sein Undo bringt die alten Clips unter die neuen (wie der Prototyp) |
+| C4 | Take unbekannt | Fehlt ein Take der Bibliothek, entfällt die Grenzprüfung (Projekt vor den Audiodaten); `insert` und `paste` verlangen ihn |
+| C5 | Schnittcursor | Gibt es nur in der Oberfläche; Kommandos tragen die Position. Während der Aufnahme ist der laufende Take über virtuelle Clips sichtbar (nicht gespeichert) und nicht bearbeitbar |
+| C6 | Show-Modus | Gesperrt: alles ausser Marker setzen/umbenennen, Mute, Solo, Auf-/Einklappen |
+| C7 | Wellenform | Blockwerte über 4096 Frames im Speicher und in `STATE_DIR/peaks/`, darunter direkt aus der Datei; nur für fertige Takes |
+| C8 | Ids | `g<N>`, `clip<N>`, `m<N>`, `env<N>` aus einem wachsenden Zähler |
+
+Offen (`TODO_`): Bestätigung durch Jan; Take-Automatik aus ("an den letzten Take anhängen", 5); Ebene
+beim Überschreiben (3.3, immer Spur); Startindex eines später scharf geschalteten Slots im virtuellen Clip;
+Wellenform des laufenden Takes; `chOffset` in der Grenzprüfung; Zeit relativ zu einem Projektanfang in
+der Oberfläche; Import/Export des Projekts mit Audio-ZIP (9, V10); Export selbst (eigener PR, Milestone 11);
+Anbindung der Oberfläche (eigener PR); Schutz guter Takes bei gemischtem Clip-Status (5.1, Ringaufnahme).

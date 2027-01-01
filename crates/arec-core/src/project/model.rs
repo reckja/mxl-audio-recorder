@@ -43,9 +43,7 @@ pub fn format_channels(id: &str) -> Option<usize> {
 
 /// A colour: `#rrggbb`.
 pub fn is_color(s: &str) -> bool {
-    s.len() == 7
-        && s.starts_with('#')
-        && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -386,7 +384,10 @@ impl Project {
                 return Err(format!("track {}: unknown format '{}'", t.id, t.format));
             };
             if !self.groups.iter().any(|g| g.id == t.group_id) {
-                return Err(format!("track {}: group '{}' does not exist", t.id, t.group_id));
+                return Err(format!(
+                    "track {}: group '{}' does not exist",
+                    t.id, t.group_id
+                ));
             }
             if t.color.as_deref().is_some_and(|c| !is_color(c)) {
                 return Err(format!("track {}: color must be #rrggbb", t.id));
@@ -444,11 +445,18 @@ impl Project {
             ));
         }
         let rows = track.channels() as u32;
-        if c.ch_taken.iter().any(|&k| k as usize >= n.max(rows as usize)) {
-            return Err(format!("clip {id}: chTaken names a channel that does not exist"));
+        if c.ch_taken
+            .iter()
+            .any(|&k| k as usize >= n.max(rows as usize))
+        {
+            return Err(format!(
+                "clip {id}: chTaken names a channel that does not exist"
+            ));
         }
         if c.start < 0 || c.dur < 1 || c.src_offset < 0 {
-            return Err(format!("clip {id}: start, dur or srcOffset is out of range"));
+            return Err(format!(
+                "clip {id}: start, dur or srcOffset is out of range"
+            ));
         }
         if !c.gain_db.is_finite() || !(GAIN_MIN_DB..=GAIN_MAX_DB).contains(&c.gain_db) {
             return Err(format!(

@@ -35,6 +35,8 @@ use crate::inputs::{
 };
 use crate::monitor::Monitor;
 use crate::nmos::{self, Deps, InputNode, RemoveError};
+use crate::project::peaks::PeakCache;
+use crate::project::{Store as ProjectStore, PROJECT_FILE};
 use crate::takes::{self, TakeJson};
 use crate::{AppError, VERSION};
 
@@ -57,6 +59,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 mod monitoring;
+mod project;
 
 // ---- errors ---------------------------------------------------------------------------
 
@@ -449,6 +452,8 @@ pub struct Recorder {
     mxl: MxlState,
     state_dir: PathBuf,
     library_dir: PathBuf,
+    project: Mutex<ProjectStore>,
+    peaks: PeakCache,
     recording: Mutex<Option<RecordingJson>>,
     takes_total: AtomicU64,
     shutting_down: AtomicBool,
@@ -490,6 +495,10 @@ impl Recorder {
         let (closing, _) = watch::channel(false);
         let status = Arc::new(engine.status());
         let monitor = Monitor::new(cfg, engine.clone());
+        let (project, project_warning) = ProjectStore::load(&cfg.state_dir.join(PROJECT_FILE));
+        if let Some(w) = project_warning {
+            tracing::warn!("{w}");
+        }
         let recorder = Arc::new(Self {
             settings: Arc::new(cfg.clone()),
             monitor,
@@ -501,6 +510,8 @@ impl Recorder {
             mxl,
             state_dir: cfg.state_dir.clone(),
             library_dir: cfg.library_dir.clone(),
+            project: Mutex::new(project),
+            peaks: PeakCache::new(cfg.state_dir.join("peaks")),
             recording: Mutex::new(None),
             takes_total: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
@@ -517,6 +528,7 @@ impl Recorder {
             }),
         });
         recorder.check_dirs();
+        recorder.project_sync();
         let weak = Arc::downgrade(&recorder);
         recorder.app.set_metrics_provider(Arc::new(move || {
             weak.upgrade()
@@ -553,6 +565,7 @@ impl Recorder {
         let weak = Arc::downgrade(self);
         let rx = self.inputs.subscribe();
         tokio::spawn(input_events(weak, rx));
+        self.spawn_autosave();
     }
 
     /// `/readyz` follows this loop: registry, directories, libmxl (SPECIFICATION.md 12.1).
@@ -818,6 +831,11 @@ impl Recorder {
     }
 
     fn on_input_event(&self, ev: InputEvent) {
+        self.on_input_event_inner(ev);
+        self.project_sync();
+    }
+
+    fn on_input_event_inner(&self, ev: InputEvent) {
         match ev {
             InputEvent::SlotCreated { key } => self.input_event("created", &key),
             InputEvent::SlotRemoved { key } => {
@@ -1023,6 +1041,7 @@ impl Recorder {
             files: Vec::new(),
         });
         self.publish(json!({"type": "recording", "recording": null, "take": take}));
+        self.project_place_take(&take);
         take
     }
 
@@ -1059,6 +1078,7 @@ impl Recorder {
             .map_err(|e| ApiError::internal(e.to_string()))?
             .map_err(|e| ApiError::internal(format!("deleting the take failed: {e}")))?;
         if deleted {
+            self.project_forget_take(id);
             Ok(())
         } else {
             Err(ApiError::not_found(format!("there is no take {id}")))
@@ -1090,10 +1110,12 @@ impl Recorder {
         let job = tokio::task::spawn_blocking(move || engine.shutdown());
         if tokio::time::timeout(timeout, job).await.is_err() {
             tracing::warn!("the engine did not stop within the shutdown timeout");
-            return;
-        }
-        if let Some(id) = running {
+        } else if let Some(id) = running {
             self.finish_take(&id);
+        }
+        // The project is saved last, so it holds the clips of the take that was just closed.
+        if let Err(e) = self.project_flush() {
+            tracing::warn!("saving the project failed: {e}");
         }
     }
 

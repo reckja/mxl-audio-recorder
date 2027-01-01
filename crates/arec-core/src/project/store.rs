@@ -80,13 +80,23 @@ impl Store {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        let mut name = path
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
         name.push(format!(".unreadable-{unix}"));
         let aside = path.with_file_name(name);
         let moved = std::fs::rename(path, &aside);
         let msg = match moved {
-            Ok(()) => format!("{} is not usable ({why}); moved to {}", path.display(), aside.display()),
-            Err(e) => format!("{} is not usable ({why}); it could not be moved aside: {e}", path.display()),
+            Ok(()) => format!(
+                "{} is not usable ({why}); moved to {}",
+                path.display(),
+                aside.display()
+            ),
+            Err(e) => format!(
+                "{} is not usable ({why}); it could not be moved aside: {e}",
+                path.display()
+            ),
         };
         (Store::default(), Some(msg))
     }
@@ -119,7 +129,10 @@ impl Store {
 
     /// Write the project file atomically.
     pub fn write(path: &Path, file: &ProjectFile) -> Result<(), String> {
-        write_atomic(path, &serde_json::to_vec_pretty(file).map_err(|e| e.to_string())?)
+        write_atomic(
+            path,
+            &serde_json::to_vec_pretty(file).map_err(|e| e.to_string())?,
+        )
     }
 
     fn outcome(&self, changed: bool, out: OpOut, delta: Delta) -> Outcome {
@@ -243,7 +256,8 @@ impl Store {
         let keys: std::collections::HashSet<&str> = inputs.iter().map(|i| i.key.as_str()).collect();
         let used: std::collections::HashSet<String> =
             p.clips.values().map(|c| c.track_id.clone()).collect();
-        p.tracks.retain(|t| keys.contains(t.id.as_str()) || used.contains(&t.id));
+        p.tracks
+            .retain(|t| keys.contains(t.id.as_str()) || used.contains(&t.id));
         self.finish_system(before)
     }
 
@@ -269,8 +283,17 @@ impl Store {
         let mut w = before.clone();
         let mut fresh = Vec::new();
         for (slot, channels, ext) in slots(take) {
-            let Some(track) = w.track(&slot).cloned() else { continue };
-            let c = ops::base_clip(&mut w, &take.id, &track, channels, &ext, take.start_index as i64);
+            let Some(track) = w.track(&slot).cloned() else {
+                continue;
+            };
+            let c = ops::base_clip(
+                &mut w,
+                &take.id,
+                &track,
+                channels,
+                &ext,
+                take.start_index as i64,
+            );
             let (a, b) = (c.start, c.end());
             let mids = ops::split_out(&mut w, a, b, &|x: &Clip| x.track_id == slot);
             for m in mids {
@@ -299,7 +322,9 @@ impl Store {
         let before = self.project.clone();
         self.project.clips.retain(|_, c| c.take_id != take_id);
         self.project.takes.remove(take_id);
-        self.project.markers.retain(|_, m| m.take_id.as_deref() != Some(take_id));
+        self.project
+            .markers
+            .retain(|_, m| m.take_id.as_deref() != Some(take_id));
         self.finish_system(before)
     }
 }

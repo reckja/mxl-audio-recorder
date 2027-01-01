@@ -979,11 +979,13 @@ der Oberfläche):
 **Regeln (Validierung)**, geprüft für jeden geänderten Clip und beim Import
 (Verletzung: 400 `invalid_request`, ausser wo ein anderer Code steht):
 
-- Spur und Take des Clips MÜSSEN existieren (Take: in der Bibliothek, sonst 409 `take_missing`;
-  beim Import genügt der Eintrag nur, wenn der Take noch nicht da ist, dann entfällt die
-  Grenzprüfung); `fmt`/Spurformat MUSS ein Format aus 2.1 sein (`mono`, `stereo`, `3.0`, `4.0`,
-  `amb1`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` mit N von 5 bis 64 ausser 6, 8, 10, 12);
-  `chOffset` hat genau so viele Einträge wie das Format Kanäle.
+- Die Spur des Clips MUSS existieren. Den Take prüft das Backend nur, wenn er in der Bibliothek
+  liegt (dann gelten die Grenzen unten); fehlt er (ein importiertes Projekt vor den
+  Audiodaten), entfällt die Prüfung. `insert` und `paste` eines Takes, den weder die
+  Bibliothek noch ein Clip des Projekts kennt: 409 `take_missing`; ein Take ohne fertige
+  Dateien: 409 `take_incomplete`. `fmt`/Spurformat MUSS ein Format aus 2.1 sein (`mono`,
+  `stereo`, `3.0`, `4.0`, `amb1`, `5.1`, `7.1`, `5.1.4`, `7.1.4`, `n<N>` mit N von 5 bis 64
+  ausser 6, 8, 10, 12); `chOffset` hat genau so viele Einträge wie das Format Kanäle.
 - `start` >= 0, `dur` >= 1, `srcOffset` >= 0, `gainDb` von -48 bis 12 (Vorschlag); Fades
   werden auf `dur/2` begrenzt. Clip-Grenzen MÜSSEN in der Quelle liegen: für jeden Quellkanal
   gilt `srcOffset + dur` <= Ende der Datei(en), `srcOffset` >= Anfang der Datei(en) (relativ zum
@@ -999,7 +1001,12 @@ der Oberfläche):
   `drop_refused`; der Clip bleibt unverändert.
 - Die Summe der Kanäle aller Spuren mit Format ist höchstens 64 (2).
 - Projektdatei: unbekannte Felder werden ignoriert; `version` grösser als bekannt: 400
-  beim Import, beim Start wird die Datei nicht überschrieben (unten).
+  beim Import, beim Start wird die Datei nicht überschrieben (unten). Der Import prüft die
+  Struktur und die Formen (Spuren, Gruppen, Formate, Kanal-Summe, Zeiten), nicht die
+  Überlappung und nicht die Quelle.
+- Fehlercodes dazu (409): `target_busy`, `drop_refused`, `clip_recording`, `take_missing`,
+  `take_incomplete`, `tracks_missing`, `group_not_empty`, `audio_unavailable` (Normalisieren
+  kann die Datei nicht lesen), `show_mode`, `recording`.
 
 **Bearbeitungsstufen (6.1).** Die Kommandos für Clips nehmen `clipIds` und `level`
 (`group`, `block` oder `channel`, Standard `block`). Bei `group` wirkt das Kommando zusätzlich
@@ -1061,14 +1068,14 @@ meldet es im Log.
 | `PUT /api/v1/project` | ersetzt das Projekt (Import, 9); Body im Speicherformat; nur im Edit-Modus und nicht während der Aufnahme (409 `recording`); leert Undo und Redo. Antwort wie `GET` |
 | `POST /api/v1/project/undo`, `.../redo` | ein Schritt zurück oder vor; Antwort wie jede Änderung, `changed:false` ohne Schritt |
 | `POST /api/v1/project/groups` | Body `{name?, color?}`; 201 |
-| `PATCH /api/v1/project/groups/{id}` | `{name?, color?, index?, collapsed?}` (`collapsed` ohne Undo) |
+| `PATCH /api/v1/project/groups/{id}` | `{name?, color?, index?}` oder, in einem eigenen Aufruf, `{collapsed}` (ohne Undo) |
 | `DELETE /api/v1/project/groups/{id}` | nur leere Gruppen, sonst 409 `group_not_empty` |
-| `PATCH /api/v1/project/tracks/{id}` | `{groupId?, index?, color?, height?, mute?, solo?, expanded?, folded?}`; `index` = Platz in der Gruppe (ab 0), `color` und `height` mit `null` zurücksetzen; die letzten vier ohne Undo |
+| `PATCH /api/v1/project/tracks/{id}` | `{groupId?, index?, color?, height?, mute?, solo?, expanded?, folded?}`; `index` = Platz in der Gruppe (ab 0), `color` und `height` mit `null` zurücksetzen; `mute`, `solo`, `expanded`, `folded` ohne Undo und in einem eigenen Aufruf (400, wenn beides kommt) |
 | `GET /api/v1/project/clips/{id}` | der Clip mit `sources[]` |
 | `POST /api/v1/project/clips/split` | `{clipIds, at, level?}`; Clips, in denen `at` mindestens 10 ms (480 Frames) von beiden Rändern liegt, werden geteilt (Fade-out links und Fade-in rechts entfallen); `created` = die rechten Teile |
 | `POST /api/v1/project/clips/delete` | `{clipIds, level?}` |
 | `POST /api/v1/project/clips/duplicate` | `{clipIds, level?}`; die Kopien liegen direkt hinter der Auswahl (Spanne der Auswahl als Abstand) |
-| `POST /api/v1/project/clips/move` | `{clipIds, delta, copy?, level?, coalesce?}`: Verschieben in der Zeit (Frames, auch negativ), auf derselben Spur; `copy` kopiert |
+| `POST /api/v1/project/clips/move` | `{clipIds, delta, copy?, level?, coalesce?}`: Verschieben in der Zeit (Frames, auch negativ), auf derselben Spur; `copy` kopiert; die Verschiebung wird so begrenzt, dass kein Clip vor 0 beginnt (`clamped:true`); bei `level:group` bleibt `refAlign` mit dem Clip verbunden, sonst nicht (der Clip ist dann nicht mehr synchron, `sync`) |
 | `POST /api/v1/project/clips/drop` | `{clipId, start, trackId, ch?, toRow?, copy?}`: auf eine andere Spur oder Kanalzeile (6.2): `ch` = ein einzelner Kanal des Block-Clips, `toRow` = Zielkanalzeile; Regeln oben |
 | `POST /api/v1/project/clips/trim` | `{clipId, edge:"start"\|"end", to, level?, coalesce?}`: neuer Rand (absolut); wird auf Quelle, Mindestlänge 2400 Frames (50 ms) und auf alle Clips der Auswahl begrenzt (`clamped:true`) |
 | `POST /api/v1/project/clips/patch`, `PATCH /api/v1/project/clips/{id}` | `{clipIds, level?, coalesce?, patch:{gainDb?, muted?, bad?, color?, fadeIn?, fadeOut?, fadeInShape?, fadeOutShape?, chOffset?}}` (bei `PATCH` ohne `clipIds`/`level`); `bad:null`, `color:null` entfernen den Wert (5.1) |
@@ -1089,7 +1096,7 @@ meldet es im Log.
 Takes aus dem Projekt.
 
 **Antwort einer Änderung**: `{revision, canUndo, canRedo, changed, created[], removed[]?, clamped?,
-delta}`. `revision` zählt jede Änderung des Projekts (auch Undo). `delta` nennt, was sich
+delta}` (`removed[]` nur bei `range` mit `cut` und `copy`: die Stücke als Clips). `revision` zählt jede Änderung des Projekts (auch Undo) und beginnt nach einem Neustart bei 0. `delta` nennt, was sich
 geändert hat: `{groups, tracks, takes, clips, markers, envs}`, je `{upsert:[objekt], remove:[id]}`
 (leere fehlen), dazu `order:{groups?:[id], tracks?:[id]}` mit der neuen Reihenfolge, wenn sie
 sich ändert. Eine Änderung ohne Wirkung (`changed:false`) ist kein Undo-Schritt.
@@ -1261,7 +1268,13 @@ Technisch offen (`TODO_`):
   Ambisonics, 4.0 Quadro im Preset
 - API (12.2, Entwurf): Bestätigung der Authentisierung (14.1), Namen der Metriken und Zustände (als Vorschlag
   umgesetzt), Standard-Takename, Modus persistent oder nicht, Dauer abgestürzter Takes
-- Überschreiben: Verhalten bei mehreren betroffenen Clips (3.3)
+- Überschreiben: Ebene (Gruppe, Block, Kanal) und Verhalten bei mehreren betroffenen Clips und
+  Rückgängig (3.3; Vorschlag in 12.7 umgesetzt)
+- Projekt (12.7): Bestätigung des Modells und der Feldnamen, Zeit relativ zu einem Projektanfang in der
+  Oberfläche, Take-Automatik aus ("an den letzten Take anhängen", 5), Clips eines später scharf geschalteten
+  Slots während der Aufnahme (eigener Startindex), Wellenform des laufenden Takes, Versatz `chOffset`
+  in der Grenzprüfung, Reihenfolge von Clip-Werten und Bereichs-Hüllkurven im Export, Import/Export des
+  Projekts mit Audio-ZIP (9), Undo-Tiefe und -Persistenz (Vorschlag 200, im Speicher)
 - Durchschleifen: Latenz und Umschalten während der Aufnahme (3.4)
 - Schutz guter Takes bei gemischtem Clip-Status (5.1)
 - Lernen: Ablage der Zuordnungen, Abgleich mit aPlay, Benutzen im Show-Modus (6.7)

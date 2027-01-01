@@ -107,10 +107,23 @@ pub struct ClipPatch {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Op {
-    CreateGroup { name: Option<String>, color: Option<String> },
-    UpdateGroup { id: String, name: Option<String>, color: Option<String>, index: Option<usize> },
-    CollapseGroup { id: String, collapsed: bool },
-    DeleteGroup { id: String },
+    CreateGroup {
+        name: Option<String>,
+        color: Option<String>,
+    },
+    UpdateGroup {
+        id: String,
+        name: Option<String>,
+        color: Option<String>,
+        index: Option<usize>,
+    },
+    CollapseGroup {
+        id: String,
+        collapsed: bool,
+    },
+    DeleteGroup {
+        id: String,
+    },
     UpdateTrack {
         id: String,
         group_id: Option<String>,
@@ -125,10 +138,25 @@ pub enum Op {
         expanded: Option<bool>,
         folded: Option<bool>,
     },
-    Split { ids: Vec<String>, at: i64, level: Level },
-    Delete { ids: Vec<String>, level: Level },
-    Duplicate { ids: Vec<String>, level: Level },
-    Move { ids: Vec<String>, delta: i64, copy: bool, level: Level },
+    Split {
+        ids: Vec<String>,
+        at: i64,
+        level: Level,
+    },
+    Delete {
+        ids: Vec<String>,
+        level: Level,
+    },
+    Duplicate {
+        ids: Vec<String>,
+        level: Level,
+    },
+    Move {
+        ids: Vec<String>,
+        delta: i64,
+        copy: bool,
+        level: Level,
+    },
     Drop {
         id: String,
         start: i64,
@@ -137,11 +165,30 @@ pub enum Op {
         to_row: Option<u32>,
         copy: bool,
     },
-    Trim { id: String, edge: Edge, to: i64, level: Level },
-    Patch { ids: Vec<String>, level: Level, patch: ClipPatch },
-    Sync { id: String },
-    Paste { clips: Vec<Clip>, at: i64 },
-    Range { op: RangeOp, a: i64, b: i64, track_ids: Option<Vec<String>> },
+    Trim {
+        id: String,
+        edge: Edge,
+        to: i64,
+        level: Level,
+    },
+    Patch {
+        ids: Vec<String>,
+        level: Level,
+        patch: ClipPatch,
+    },
+    Sync {
+        id: String,
+    },
+    Paste {
+        clips: Vec<Clip>,
+        at: i64,
+    },
+    Range {
+        op: RangeOp,
+        a: i64,
+        b: i64,
+        track_ids: Option<Vec<String>>,
+    },
     EnvSet {
         a: i64,
         b: i64,
@@ -151,10 +198,22 @@ pub enum Op {
         in_shape: Option<FadeShape>,
         out_shape: Option<FadeShape>,
     },
-    EnvDelete { id: String },
-    AddMarker { t: i64, name: Option<String>, take_id: Option<String> },
-    UpdateMarker { id: String, t: Option<i64>, name: Option<String> },
-    DeleteMarker { id: String },
+    EnvDelete {
+        id: String,
+    },
+    AddMarker {
+        t: i64,
+        name: Option<String>,
+        take_id: Option<String>,
+    },
+    UpdateMarker {
+        id: String,
+        t: Option<i64>,
+        name: Option<String>,
+    },
+    DeleteMarker {
+        id: String,
+    },
     TakeMeta {
         id: String,
         name: Option<Option<String>>,
@@ -162,8 +221,14 @@ pub enum Op {
         bad: Option<bool>,
         color: Option<Option<String>>,
     },
-    TakeInsert { id: String, at: i64, track_ids: Option<Vec<String>> },
-    TakeRemove { id: String },
+    TakeInsert {
+        id: String,
+        at: i64,
+        track_ids: Option<Vec<String>>,
+    },
+    TakeRemove {
+        id: String,
+    },
 }
 
 impl Op {
@@ -221,9 +286,12 @@ fn check_color(c: &str) -> R<()> {
 
 fn track_color(p: &Project, track_id: &str) -> Option<String> {
     let t = p.track(track_id)?;
-    t.color
-        .clone()
-        .or_else(|| p.groups.iter().find(|g| g.id == t.group_id).map(|g| g.color.clone()))
+    t.color.clone().or_else(|| {
+        p.groups
+            .iter()
+            .find(|g| g.id == t.group_id)
+            .map(|g| g.color.clone())
+    })
 }
 
 fn clamp_fades(c: &mut Clip) {
@@ -273,7 +341,11 @@ fn expand(p: &Project, ids: &[String], level: Level) -> R<Vec<String>> {
 /// Bit set of the rows of a track a clip occupies.
 pub fn row_mask(p: &Project, c: &Clip) -> u64 {
     let rows = p.track(&c.track_id).map(|t| t.channels()).unwrap_or(1);
-    let all = if rows >= 64 { u64::MAX } else { (1u64 << rows) - 1 };
+    let all = if rows >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << rows) - 1
+    };
     let taken = c
         .ch_taken
         .iter()
@@ -283,7 +355,13 @@ pub fn row_mask(p: &Project, c: &Clip) -> u64 {
 }
 
 /// Rules of dropping a clip on another track or row (6.2). `None` = allowed.
-pub fn drop_rule(p: &Project, c: &Clip, ch: Option<u32>, to: &str, to_row: Option<u32>) -> Option<String> {
+pub fn drop_rule(
+    p: &Project,
+    c: &Clip,
+    ch: Option<u32>,
+    to: &str,
+    to_row: Option<u32>,
+) -> Option<String> {
     let from = p.track(&c.track_id)?;
     let Some(to) = p.track(to) else {
         return Some("cannot drop: the target track does not exist".into());
@@ -314,7 +392,9 @@ pub fn drop_rule(p: &Project, c: &Clip, ch: Option<u32>, to: &str, to_row: Optio
         return None;
     }
     if mono && to.format != "mono" {
-        return Some("cannot drop: mono clips and single channels go on mono tracks or into a row".into());
+        return Some(
+            "cannot drop: mono clips and single channels go on mono tracks or into a row".into(),
+        );
     }
     if !mono && to.format != from.format {
         return Some(format!(
@@ -334,7 +414,12 @@ fn new_clip_from(p: &mut Project, c: &Clip) -> Clip {
 /// Cut `[a, b)` out of the clips that match `filter`: the clips are divided, the pieces inside
 /// come back as ids (they stay in the project). Pieces shorter than [`EPS_FRAMES`] at the edges
 /// are not made.
-pub(crate) fn split_out(p: &mut Project, a: i64, b: i64, filter: &dyn Fn(&Clip) -> bool) -> Vec<String> {
+pub(crate) fn split_out(
+    p: &mut Project,
+    a: i64,
+    b: i64,
+    filter: &dyn Fn(&Clip) -> bool,
+) -> Vec<String> {
     let ids: Vec<String> = p
         .clips
         .values()
@@ -343,9 +428,19 @@ pub(crate) fn split_out(p: &mut Project, a: i64, b: i64, filter: &dyn Fn(&Clip) 
         .collect();
     let mut mids = Vec::new();
     for id in ids {
-        let Some(orig) = p.clips.get(&id).cloned() else { continue };
-        let ia = if a <= orig.start + EPS_FRAMES { orig.start } else { a };
-        let ib = if b >= orig.end() - EPS_FRAMES { orig.end() } else { b };
+        let Some(orig) = p.clips.get(&id).cloned() else {
+            continue;
+        };
+        let ia = if a <= orig.start + EPS_FRAMES {
+            orig.start
+        } else {
+            a
+        };
+        let ib = if b >= orig.end() - EPS_FRAMES {
+            orig.end()
+        } else {
+            b
+        };
         let mut spans = Vec::new();
         if orig.start < ia {
             spans.push((orig.start, ia, false));
@@ -411,7 +506,9 @@ fn env_fix(e: &mut Env) {
 }
 
 fn move_track(p: &mut Project, id: &str, group_id: &str, index: Option<usize>) {
-    let Some(pos) = p.tracks.iter().position(|t| t.id == id) else { return };
+    let Some(pos) = p.tracks.iter().position(|t| t.id == id) else {
+        return;
+    };
     let mut t = p.tracks.remove(pos);
     t.group_id = group_id.to_string();
     let in_group: Vec<usize> = p
@@ -449,10 +546,20 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 None => SWATCHES[n % SWATCHES.len()].to_string(),
             };
             let id = w.new_id("g");
-            w.groups.push(Group { id: id.clone(), name, color, collapsed: false });
+            w.groups.push(Group {
+                id: id.clone(),
+                name,
+                color,
+                collapsed: false,
+            });
             out.created.push(id);
         }
-        Op::UpdateGroup { id, name, color, index } => {
+        Op::UpdateGroup {
+            id,
+            name,
+            color,
+            index,
+        } => {
             let pos = w
                 .groups
                 .iter()
@@ -490,7 +597,13 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
             }
             w.groups.retain(|g| &g.id != id);
         }
-        Op::UpdateTrack { id, group_id, index, color, height } => {
+        Op::UpdateTrack {
+            id,
+            group_id,
+            index,
+            color,
+            height,
+        } => {
             let t = w
                 .track(id)
                 .cloned()
@@ -507,7 +620,11 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 let g = group_id.clone().unwrap_or(t.group_id.clone());
                 move_track(w, id, &g, *index);
             }
-            let tr = w.tracks.iter_mut().find(|x| &x.id == id).expect("track exists");
+            let tr = w
+                .tracks
+                .iter_mut()
+                .find(|x| &x.id == id)
+                .expect("track exists");
             if let Some(c) = color {
                 tr.color = c.clone();
             }
@@ -515,7 +632,13 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 tr.height = *h;
             }
         }
-        Op::TrackFlags { id, mute, solo, expanded, folded } => {
+        Op::TrackFlags {
+            id,
+            mute,
+            solo,
+            expanded,
+            folded,
+        } => {
             let t = w
                 .tracks
                 .iter_mut()
@@ -559,7 +682,10 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
             }
         }
         Op::Duplicate { ids, level } => {
-            let set: Vec<Clip> = expand(w, ids, *level)?.iter().map(|i| w.clips[i].clone()).collect();
+            let set: Vec<Clip> = expand(w, ids, *level)?
+                .iter()
+                .map(|i| w.clips[i].clone())
+                .collect();
             let t0 = set.iter().map(|c| c.start).min().unwrap_or(0);
             let t1 = set.iter().map(Clip::end).max().unwrap_or(0);
             let span = t1 - t0;
@@ -571,7 +697,12 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 w.clips.insert(n.id.clone(), n);
             }
         }
-        Op::Move { ids, delta, copy, level } => {
+        Op::Move {
+            ids,
+            delta,
+            copy,
+            level,
+        } => {
             let set = expand(w, ids, *level)?;
             let min_start = set.iter().map(|i| w.clips[i].start).min().unwrap_or(0);
             let d = (*delta).max(-min_start);
@@ -596,13 +727,23 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 }
             }
         }
-        Op::Drop { id, start, track_id, ch, to_row, copy } => {
+        Op::Drop {
+            id,
+            start,
+            track_id,
+            ch,
+            to_row,
+            copy,
+        } => {
             let c = get(w, id)?.clone();
             let to = w
                 .track(track_id)
                 .cloned()
                 .ok_or_else(|| ProjectError::not_found(format!("there is no track {track_id}")))?;
-            let from = w.track(&c.track_id).cloned().ok_or_else(|| ProjectError::not_found("the clip's track is gone"))?;
+            let from = w
+                .track(&c.track_id)
+                .cloned()
+                .ok_or_else(|| ProjectError::not_found("the clip's track is gone"))?;
             if let Some(m) = drop_rule(w, &c, *ch, &to.id, *to_row) {
                 return Err(ProjectError::conflict("drop_refused", m));
             }
@@ -626,7 +767,11 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                     .then(|| {
                         w.clips
                             .values()
-                            .find(|o| o.track_id == to.id && o.take_id == c.take_id && o.ch_taken.contains(&r))
+                            .find(|o| {
+                                o.track_id == to.id
+                                    && o.take_id == c.take_id
+                                    && o.ch_taken.contains(&r)
+                            })
                             .map(|o| o.id.clone())
                     })
                     .flatten();
@@ -649,9 +794,16 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                     n.color = color;
                     n.fmt = None;
                     n.ch_taken = (0..n_to as u32).filter(|k| *k != r).collect();
-                    let src_track = c.src.as_ref().map(|s| s.track_id.clone()).unwrap_or(from.id.clone());
+                    let src_track = c
+                        .src
+                        .as_ref()
+                        .map(|s| s.track_id.clone())
+                        .unwrap_or(from.id.clone());
                     let src_ch = ch.or(c.src.as_ref().map(|s| s.ch)).unwrap_or(0);
-                    n.src = Some(ClipSrc { track_id: src_track, ch: src_ch });
+                    n.src = Some(ClipSrc {
+                        track_id: src_track,
+                        ch: src_ch,
+                    });
                     if let Some(k) = ch {
                         if !*copy {
                             w.clips.get_mut(id).expect("clip exists").ch_taken.push(*k);
@@ -670,7 +822,10 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 n.ch_taken = Vec::new();
                 n.color = color;
                 n.fmt = None;
-                n.src = Some(c.src.clone().unwrap_or(ClipSrc { track_id: from.id.clone(), ch: k }));
+                n.src = Some(c.src.clone().unwrap_or(ClipSrc {
+                    track_id: from.id.clone(),
+                    ch: k,
+                }));
                 n.ref_align = start - c.src_offset;
                 if !*copy {
                     w.clips.get_mut(id).expect("clip exists").ch_taken.push(k);
@@ -697,7 +852,12 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 m.color = color;
             }
         }
-        Op::Trim { id, edge, to, level } => {
+        Op::Trim {
+            id,
+            edge,
+            to,
+            level,
+        } => {
             let set = expand(w, std::slice::from_ref(id), *level)?;
             let c = w.clips[id].clone();
             // Limits the source sets (from the library; unknown take: no source limit).
@@ -715,7 +875,9 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                     want = *to - c.start;
                     for (sid, b) in &bounds {
                         let x = &w.clips[sid];
-                        lo = lo.max(b.map_or(-x.src_offset, |b| b.0 - x.src_offset)).max(-x.start);
+                        lo = lo
+                            .max(b.map_or(-x.src_offset, |b| b.0 - x.src_offset))
+                            .max(-x.start);
                         hi = hi.min(x.dur - MIN_CLIP_FRAMES);
                     }
                     got = want.clamp(lo, hi.max(lo));
@@ -792,16 +954,23 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
         }
         Op::Paste { clips, at } => {
             for c in clips {
-                if lib.take(&c.take_id).is_none() && !w.clips.values().any(|o| o.take_id == c.take_id) {
+                if lib.take(&c.take_id).is_none()
+                    && !w.clips.values().any(|o| o.take_id == c.take_id)
+                {
                     return Err(ProjectError::conflict(
                         "take_missing",
                         format!("there is no take {}", c.take_id),
                     ));
                 }
             }
-            let usable: Vec<&Clip> = clips.iter().filter(|c| w.track(&c.track_id).is_some()).collect();
+            let usable: Vec<&Clip> = clips
+                .iter()
+                .filter(|c| w.track(&c.track_id).is_some())
+                .collect();
             if usable.is_empty() {
-                return Err(ProjectError::not_found("none of the tracks of the clips exists"));
+                return Err(ProjectError::not_found(
+                    "none of the tracks of the clips exists",
+                ));
             }
             let t0 = usable.iter().map(|c| c.start).min().unwrap_or(0);
             let shift = *at - t0;
@@ -815,11 +984,17 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 w.clips.insert(n.id.clone(), n);
             }
         }
-        Op::Range { op, a, b, track_ids } => {
+        Op::Range {
+            op,
+            a,
+            b,
+            track_ids,
+        } => {
             if *a < 0 || b <= a {
                 return Err(ProjectError::invalid("the range needs 0 <= a < b"));
             }
-            let tracks: Option<HashSet<String>> = track_ids.as_ref().map(|v| v.iter().cloned().collect());
+            let tracks: Option<HashSet<String>> =
+                track_ids.as_ref().map(|v| v.iter().cloned().collect());
             let filter = |c: &Clip| tracks.as_ref().is_none_or(|t| t.contains(&c.track_id));
             match op {
                 RangeOp::Copy => out.removed = pieces_in(w, *a, *b, &filter),
@@ -856,7 +1031,13 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                         let mut peak = 0f32;
                         for s in clip_sources(w, &c) {
                             let p = lib
-                                .peak(&c.take_id, &s.slot, s.channel, c.src_offset, c.src_offset + c.dur)
+                                .peak(
+                                    &c.take_id,
+                                    &s.slot,
+                                    s.channel,
+                                    c.src_offset,
+                                    c.src_offset + c.dur,
+                                )
                                 .ok_or_else(|| {
                                     ProjectError::conflict(
                                         "audio_unavailable",
@@ -875,16 +1056,30 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                         out.created.push(id);
                     }
                     if out.created.is_empty() {
-                        return Err(ProjectError::not_found("there is no clip with sound in the range"));
+                        return Err(ProjectError::not_found(
+                            "there is no clip with sound in the range",
+                        ));
                     }
                 }
             }
         }
-        Op::EnvSet { a, b, gain_db, fade_in, fade_out, in_shape, out_shape } => {
+        Op::EnvSet {
+            a,
+            b,
+            gain_db,
+            fade_in,
+            fade_out,
+            in_shape,
+            out_shape,
+        } => {
             if *a < 0 || b <= a {
                 return Err(ProjectError::invalid("the range needs 0 <= a < b"));
             }
-            let existing = w.envs.values().find(|e| e.a == *a && e.b == *b).map(|e| e.id.clone());
+            let existing = w
+                .envs
+                .values()
+                .find(|e| e.a == *a && e.b == *b)
+                .map(|e| e.id.clone());
             let id = match existing {
                 Some(id) => id,
                 None => {
@@ -948,7 +1143,12 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
             let id = w.new_id("m");
             w.markers.insert(
                 id.clone(),
-                Marker { id: id.clone(), t: *t, name, take_id: take_id.clone() },
+                Marker {
+                    id: id.clone(),
+                    t: *t,
+                    name,
+                    take_id: take_id.clone(),
+                },
             );
             out.created.push(id);
         }
@@ -973,16 +1173,27 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
                 .remove(id)
                 .ok_or_else(|| ProjectError::not_found(format!("there is no marker {id}")))?;
         }
-        Op::TakeMeta { id, name, note, bad, color } => {
+        Op::TakeMeta {
+            id,
+            name,
+            note,
+            bad,
+            color,
+        } => {
             lib.take(id)
                 .ok_or_else(|| ProjectError::not_found(format!("there is no take {id}")))?;
-            let mut meta = w.takes.get(id).cloned().unwrap_or(TakeMeta { id: id.clone(), ..Default::default() });
+            let mut meta = w.takes.get(id).cloned().unwrap_or(TakeMeta {
+                id: id.clone(),
+                ..Default::default()
+            });
             if let Some(n) = name {
                 meta.name = n.as_deref().map(validate_name).transpose()?;
             }
             if let Some(n) = note {
                 if n.chars().count() > 1024 || n.chars().any(|c| c.is_control() && c != '\n') {
-                    return Err(ProjectError::invalid("the note is too long or has control characters"));
+                    return Err(ProjectError::invalid(
+                        "the note is too long or has control characters",
+                    ));
                 }
                 meta.note = n.clone();
             }
@@ -1005,18 +1216,23 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
             if *at < 0 {
                 return Err(ProjectError::invalid("at must not be negative"));
             }
-            let take = lib
-                .take(id)
-                .ok_or_else(|| ProjectError::conflict("take_missing", format!("there is no take {id}")))?;
+            let take = lib.take(id).ok_or_else(|| {
+                ProjectError::conflict("take_missing", format!("there is no take {id}"))
+            })?;
             if !take.complete || take.files.is_empty() {
-                return Err(ProjectError::conflict("take_incomplete", "the take has no finished files"));
+                return Err(ProjectError::conflict(
+                    "take_incomplete",
+                    "the take has no finished files",
+                ));
             }
             let mut any = false;
             for (slot, channels, ext) in slots(&take) {
                 if track_ids.as_ref().is_some_and(|t| !t.contains(&slot)) {
                     continue;
                 }
-                let Some(track) = w.track(&slot).cloned() else { continue };
+                let Some(track) = w.track(&slot).cloned() else {
+                    continue;
+                };
                 any = true;
                 let mut c = base_clip(w, &take.id, &track, channels, &ext, take.start_index as i64);
                 c.start = *at + ext.start;
@@ -1032,9 +1248,16 @@ pub fn run(w: &mut Project, op: &Op, lib: &dyn Library) -> R<OpOut> {
             }
         }
         Op::TakeRemove { id } => {
-            let ids: Vec<String> = w.clips.values().filter(|c| &c.take_id == id).map(|c| c.id.clone()).collect();
+            let ids: Vec<String> = w
+                .clips
+                .values()
+                .filter(|c| &c.take_id == id)
+                .map(|c| c.id.clone())
+                .collect();
             if ids.is_empty() {
-                return Err(ProjectError::not_found(format!("take {id} has no clips on the timeline")));
+                return Err(ProjectError::not_found(format!(
+                    "take {id} has no clips on the timeline"
+                )));
             }
             for i in ids {
                 w.clips.remove(&i);
@@ -1053,7 +1276,8 @@ pub fn base_clip(
     ext: &super::source::Extent,
     take_start: i64,
 ) -> Clip {
-    let fmt = (track.channels() as u32 != channels).then(|| crate::control::format_id(channels as u16));
+    let fmt =
+        (track.channels() as u32 != channels).then(|| crate::control::format_id(channels as u16));
     Clip {
         id: w.new_id("clip"),
         track_id: track.id.clone(),
@@ -1081,7 +1305,9 @@ pub fn base_clip(
 /// The range of the source a clip may use: `[lo, hi)` in take frames, over all its source
 /// channels. `None` if the take is not in the library (no limit then).
 fn source_bounds(p: &Project, c: &Clip, lib: &dyn Library) -> R<Option<(i64, i64)>> {
-    let Some(take) = lib.take(&c.take_id) else { return Ok(None) };
+    let Some(take) = lib.take(&c.take_id) else {
+        return Ok(None);
+    };
     if !take.complete || take.files.is_empty() {
         return Err(ProjectError::conflict(
             "take_incomplete",
@@ -1105,8 +1331,28 @@ fn source_bounds(p: &Project, c: &Clip, lib: &dyn Library) -> R<Option<(i64, i64
     Ok(Some((lo, hi)))
 }
 
-fn geometry(c: &Clip) -> (&str, &str, i64, i64, i64, &[u32], &Option<ClipSrc>, &Option<String>) {
-    (&c.track_id, &c.take_id, c.start, c.dur, c.src_offset, &c.ch_taken, &c.src, &c.fmt)
+type Geometry<'a> = (
+    &'a str,
+    &'a str,
+    i64,
+    i64,
+    i64,
+    &'a [u32],
+    &'a Option<ClipSrc>,
+    &'a Option<String>,
+);
+
+fn geometry(c: &Clip) -> Geometry<'_> {
+    (
+        &c.track_id,
+        &c.take_id,
+        c.start,
+        c.dur,
+        c.src_offset,
+        &c.ch_taken,
+        &c.src,
+        &c.fmt,
+    )
 }
 
 /// Check the clips a command changed or made (12.7, rules): shape, the source limits and
@@ -1121,7 +1367,10 @@ pub fn check_clips(before: &Project, after: &Project, lib: &dyn Library) -> R<()
         after
             .validate_clip_shape(c)
             .map_err(ProjectError::Invalid)?;
-        let moved = before.clips.get(&c.id).is_none_or(|b| geometry(b) != geometry(c));
+        let moved = before
+            .clips
+            .get(&c.id)
+            .is_none_or(|b| geometry(b) != geometry(c));
         if !moved {
             continue;
         }

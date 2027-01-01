@@ -130,7 +130,10 @@ impl Serialize for Delta {
 }
 
 fn map_of<T: Clone>(items: &[T], id: impl Fn(&T) -> &str) -> BTreeMap<String, T> {
-    items.iter().map(|x| (id(x).to_string(), x.clone())).collect()
+    items
+        .iter()
+        .map(|x| (id(x).to_string(), x.clone()))
+        .collect()
 }
 
 impl Delta {
@@ -165,8 +168,14 @@ impl Delta {
     }
 
     fn forward(before: &Project, after: &Project) -> Delta {
-        let (bg, ag) = (map_of(&before.groups, |g| &g.id), map_of(&after.groups, |g| &g.id));
-        let (bt, at) = (map_of(&before.tracks, |g| &g.id), map_of(&after.tracks, |g| &g.id));
+        let (bg, ag) = (
+            map_of(&before.groups, |g| &g.id),
+            map_of(&after.groups, |g| &g.id),
+        );
+        let (bt, at) = (
+            map_of(&before.tracks, |g| &g.id),
+            map_of(&after.tracks, |g| &g.id),
+        );
         let ids = |v: &[Group]| v.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
         let tids = |v: &[Track]| v.iter().map(|g| g.id.clone()).collect::<Vec<_>>();
         Delta {
@@ -177,8 +186,7 @@ impl Delta {
             markers: Coll::diff(&before.markers, &after.markers),
             envs: Coll::diff(&before.envs, &after.envs),
             group_order: (ids(&before.groups) != ids(&after.groups)).then(|| ids(&after.groups)),
-            track_order: (tids(&before.tracks) != tids(&after.tracks))
-                .then(|| tids(&after.tracks)),
+            track_order: (tids(&before.tracks) != tids(&after.tracks)).then(|| tids(&after.tracks)),
         }
     }
 

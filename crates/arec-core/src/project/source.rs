@@ -14,7 +14,14 @@ pub trait Library {
 
     /// Highest absolute sample value of source channel `channel` (0-based) of `slot` in
     /// `[from, to)` (frames relative to the take's start). `None` if it cannot be read.
-    fn peak(&self, _take_id: &str, _slot: &str, _channel: u32, _from: i64, _to: i64) -> Option<f32> {
+    fn peak(
+        &self,
+        _take_id: &str,
+        _slot: &str,
+        _channel: u32,
+        _from: i64,
+        _to: i64,
+    ) -> Option<f32> {
         None
     }
 }
@@ -138,4 +145,33 @@ pub fn clip_sources(p: &Project, c: &Clip) -> Vec<ChannelSource> {
             offset: offset(ch),
         })
         .collect()
+}
+
+/// A [`Library`] that reads each take once per command.
+pub struct Cached<'a> {
+    inner: &'a dyn Library,
+    takes: std::cell::RefCell<std::collections::HashMap<String, Option<TakeJson>>>,
+}
+
+impl<'a> Cached<'a> {
+    pub fn new(inner: &'a dyn Library) -> Self {
+        Cached {
+            inner,
+            takes: Default::default(),
+        }
+    }
+}
+
+impl Library for Cached<'_> {
+    fn take(&self, id: &str) -> Option<TakeJson> {
+        self.takes
+            .borrow_mut()
+            .entry(id.to_string())
+            .or_insert_with(|| self.inner.take(id))
+            .clone()
+    }
+
+    fn peak(&self, take_id: &str, slot: &str, channel: u32, from: i64, to: i64) -> Option<f32> {
+        self.inner.peak(take_id, slot, channel, from, to)
+    }
 }
