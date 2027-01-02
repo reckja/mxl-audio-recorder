@@ -31,7 +31,7 @@ jobs:
           printf 'tags<<EOF\n%s:%s\n%s:%s\n%s:%s\nEOF\n' \
             "$IMAGE" "$VERSION" "$IMAGE" "$MINOR" "$IMAGE" "$MAJOR" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
