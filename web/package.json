@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node test/smoke.cjs && node test/flows.cjs && node test/flows2.cjs && node test/flows3.cjs && node test/flows4.cjs && node test/flows5.cjs && node test/flows6.cjs && node test/live.cjs && node test/live2.cjs && node test/live3.cjs"
+    "test": "node test/smoke.cjs && node test/flows.cjs && node test/flows2.cjs && node test/flows3.cjs && node test/flows4.cjs && node test/flows5.cjs && node test/flows6.cjs && node test/live.cjs && node test/live2.cjs && node test/live3.cjs && node test/live4.cjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

@@ -6,6 +6,12 @@ versioning follows SemVer.
 ## [Unreleased]
 
 ### Added (web UI, live mode)
+- Editing on the project API: the timeline shows the project (`GET /project`, WebSocket `project` deltas with
+  revision check) with move (also across tracks), trim, split, delete, duplicate, copy/paste, gain, fades, good/bad,
+  range operations, range gain envelope, markers, groups, mute/solo/fold, and server-side undo/redo. Drags preview
+  locally and send one command on release; a refused command (409 `target_busy` ...) is shown and rolled back.
+  Library: place a take on the timeline, remove it, mark it bad. Real waveforms from `GET /takes/{id}/peaks`,
+  growing live clips while recording, show-mode locks. Export range "Markierter Bereich" is enabled.
 - Token: a backend protected by `API_TOKEN` (401 `unauthorized`) is asked for once in a dialog (password
   field); the token lives in `sessionStorage` only, goes out as `Bearer` (REST) and as the
   `arec.token.<token>` sub-protocol (WebSocket), and is asked for again after the next 401 (also when only the

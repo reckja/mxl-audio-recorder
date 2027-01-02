@@ -1,5 +1,6 @@
 import { isFormat, type Format, type Group, type Track } from '../types';
 import type { BeInput } from './api';
+import type { TrackOverlay } from './project';
 
 /** Im Live-Modus gibt es genau eine Gruppe (Gruppen sind noch nicht am Backend, 12.4) */
 export const LIVE_GROUP_ID = 'g-live';
@@ -26,12 +27,13 @@ export function formatOf(i: Pick<BeInput, 'format' | 'channels'>): Format {
 }
 
 /** Eingang des Backends als Spur der Oberfläche; lokale Eigenschaften (Farbe, Höhe, aufgeklappt) bleiben erhalten */
-export function trackFromInput(i: BeInput, old?: Track): Track {
+export function trackFromInput(i: BeInput, old?: Track, ov?: TrackOverlay, firstGroup?: string): Track {
   const live = i.connection.state !== 'disconnected';
   return {
     mute: false, solo: false, monitor: false, expanded: false, folded: false, kind: 'music', ...old,
-    thru: i.thru ?? true, id: i.id, name: i.name ?? i.label, format: formatOf(i), groupId: LIVE_GROUP_ID, armed: i.armed, input: i.label,
+    thru: i.thru ?? true, id: i.id, name: i.name ?? i.label, format: formatOf(i), groupId: ov?.groupId ?? firstGroup ?? LIVE_GROUP_ID, armed: i.armed, input: i.label,
     nameUser: i.nameUser, nmos: i.nmosId, be: i,
+    ...(ov ? { mute: ov.mute, solo: ov.solo, expanded: ov.expanded && formatOf(i) !== 'mono', folded: ov.folded, color: ov.color, height: ov.height } : {}),
     conn: live ? { id: i.connection.flowId ?? i.connection.senderId ?? i.id, name: i.name ?? i.label, ch: i.channels, silent: i.connection.state === 'no_signal' } : null,
   };
 }

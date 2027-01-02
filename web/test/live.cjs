@@ -116,22 +116,21 @@ const toastHas = (p, re, ms = 3000) => until(async () => re.test(await toast(p))
 
   // 7. Noch nicht am Backend: ausgegraut, Hinweis, keine Anfrage
   const n0 = m.log.length;
-  const soonSel = ['[data-learn="act:split"]', '[data-learn="act:marker"]', '[data-create=group]', '[data-learn="act:play"]', '[data-range-op=mute]', '[data-track-id="in-1"] .tb.mute'];
+  const soonSel = ['[data-learn="act:play"]', '[data-loop-btn]'];
   let allSoon = true; const bad = [];
   for (const s of soonSel) { const e = p.locator(s).first(); const cls = (await e.getAttribute('class')) || ''; const ti = (await e.getAttribute('title')) || ''; if (!/soon/.test(cls) || !/folgt in einer späteren Version/.test(ti)) { allSoon = false; bad.push(s); } }
-  ok('L7 not-yet functions are greyed out with the "later version" tooltip', allSoon, bad.join(' '));
-  await p.locator('[data-learn="act:split"]').click({ force: true });
+  ok('L7 not-yet functions (playback, loop) are greyed out with the "later version" tooltip', allSoon, bad.join(' '));
+  await p.locator('[data-learn="act:play"]').click({ force: true });
   ok('L7 clicking one shows the hint and sends nothing', await toastHas(p, /folgt in einer späteren Version/) && m.log.length === n0);
-  await p.keyboard.press('m');
-  ok('L7 the M key (marker) is answered with the hint too', await toastHas(p, /folgt in einer späteren Version/));
-  ok('L7 no clips and no markers in live (honest empty timeline)', (await p.locator('[data-slot=timeline-clip]').count()) === 0);
+  ok('L7 editing is live now (split, marker, group, range, mute are not greyed out)', (await p.locator('[data-learn="act:split"], [data-learn="act:marker"], [data-create=group], [data-range-op=mute], [data-track-id="in-1"] .tb.mute').evaluateAll((els) => els.filter((e) => /soon/.test(e.className)).length)) === 0);
+  ok('L7 the timeline shows the project: no clips yet, the markers of the backend', (await p.locator('[data-slot=timeline-clip]').count()) === 0 && (await p.locator('[data-marker-id]').count()) === 2);
   await p.locator('.tabs button').nth(1).click();
-  ok('L7 marker tab says "later version"', /folgt in einer späteren Version/.test(await p.locator('[data-panel=open] .empty').textContent()));
+  ok('L7 marker tab lists the markers of the project', (await p.locator('[data-live-markers] [data-marker-row]').count()) === 2);
   await p.locator('.tabs button').nth(0).click();
 
   // Englisch
   await p.locator('.menuwrap .iconbtn').click(); await p.locator('[data-menu=lang]').selectOption('en'); await p.keyboard.press('Escape'); await p.waitForTimeout(300);
-  await p.locator('[data-learn="act:split"]').click({ force: true });
+  await p.locator('[data-learn="act:play"]').click({ force: true });
   ok('L7 hint in English', await toastHas(p, /follows in a later version/));
   m.setInput('in-1', { armed: false });
   await p.locator('[data-learn="act:record"]').click();

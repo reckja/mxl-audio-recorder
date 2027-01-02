@@ -288,3 +288,30 @@ export const PATTERNS: Rule[] = [
 /** Hilfstexte in Klammern (Kanalnamen) wie "2 Kanäle" */
 function tr2(s: string): string { return s.replace(/(\d+) Kanäle?/g, (_, n) => `${n} ${plural(+n, 'channel', 'channels')}`); }
 function tx2(s: string): string { return EXACT[s] ?? s; }
+
+// Live: Schnitt und Bearbeitung (SPECIFICATION.md 13.2)
+Object.assign(EXACT, {
+  'Ziel belegt: dort liegt bereits ein Clip (oder die Änderung würde Clips überlappen)': 'Target busy: there is already a clip (or the change would make clips overlap)',
+  'Ablegen nicht möglich: Format oder Zielzeile passt nicht, der Clip bleibt liegen': 'Cannot drop: format or target row does not fit, the clip stays where it is',
+  'Der Clip wird gerade aufgenommen: bearbeitbar erst nach dem Stop': 'The clip is being recorded: it can be edited after the stop',
+  'Der Take fehlt in der Bibliothek': 'The take is missing from the library', 'Der Take ist noch nicht fertig: erst nach dem Stop': 'The take is not finished yet: wait for the stop',
+  'Keine der Spuren des Takes gibt es noch': 'None of the take\'s tracks exist any more', 'Die Gruppe enthält noch Spuren: erst verschieben': 'The group still has tracks: move them first',
+  'Das Audio ist nicht lesbar (Normalisieren nicht möglich)': 'The audio cannot be read (normalizing not possible)',
+  'Rückgängig gemacht': 'Undone', 'Nichts zum Rückgängigmachen': 'Nothing to undo', 'Nichts zum Wiederherstellen': 'Nothing to redo',
+  'Kein Clip unter dem Cursor zum Teilen': 'No clip under the cursor to split', 'Nichts zum Kopieren ausgewählt': 'Nothing selected to copy', 'Zwischenablage leer': 'Clipboard empty',
+  'Bereich ausgeschnitten': 'Range cut', 'Zeitbereich geleert': 'Time range cleared', 'Im Bereich liegt kein Clip': 'No clip in the range',
+  'Während der Aufnahme: erst den Schnittcursor im Lineal setzen': 'While recording: set the cut cursor in the ruler first',
+  'Nicht weiter nach links: die Zeit beginnt bei 0': 'Cannot go further left: time starts at 0',
+  'Anfang lässt sich nicht weiter ziehen: Quellmaterial oder Mindestlänge 0,05 s': 'The start cannot be pulled further: source material or minimum length 0.05 s',
+  'Ende lässt sich nicht weiter ziehen: Quellmaterial oder Mindestlänge 0,05 s': 'The end cannot be pulled further: source material or minimum length 0.05 s',
+  'Erst einen Zeitbereich im Lineal markieren': 'Mark a time range in the ruler first', 'Markierter Bereich': 'Marked range',
+  'Bereich normalisieren (auf −0,1 dBFS, aus dem Audio berechnet)': 'Normalize range (to -0.1 dBFS, computed from the audio)',
+  'Alle Clips des Takes auf gut setzen': 'Set all clips of the take to good', 'Alle Clips des Takes auf schlecht setzen': 'Set all clips of the take to bad',
+  'Entfernen': 'Remove', 'Take wieder von der Timeline nehmen (die Aufnahme bleibt in der Bibliothek)': 'Take the take off the timeline again (the recording stays in the library)',
+  'An der Cursorposition auf die Timeline einsetzen (oder die Karte auf die Timeline ziehen)': 'Insert on the timeline at the cursor (or drag the card onto the timeline)',
+  'Keine Marker. Taste M setzt einen Marker am Cursor.': 'No markers. The M key sets a marker at the cursor.',
+});
+PATTERNS.push(
+  [/^\(([\d.]+) bis ([\d.]+) s\)$/, (m) => `(${m[1]} to ${m[2]} s)`],
+  [/^Gruppe (.*) erstellt$/, (m) => `Group ${m[1]} created`],
+);
