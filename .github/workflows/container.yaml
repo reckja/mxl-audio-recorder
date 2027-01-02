@@ -96,5 +96,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" image-digest.txt \
-            --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # The release was created by hand: keep it, add the digest and the notes.
+            gh release upload "$GITHUB_REF_NAME" image-digest.txt --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" image-digest.txt \
+              --title "$GITHUB_REF_NAME" --notes-file release-notes.md
+          fi
