@@ -68,8 +68,8 @@ the log).
 ## 3. Open the UI
 
 Open `http://192.0.2.20:8210/` (the host that runs the container). The page comes from the
-same port as the API. **There is no authentication**: anybody who reaches the port can
-record and delete. Keep the test network closed.
+same port as the API. Set `API_TOKEN` (see below): without it anybody who reaches the port can
+record and delete, so keep the test network closed. With a token the UI asks for it once.
 
 ## 4. Create an input
 
@@ -119,12 +119,15 @@ listen for dropouts. Then check the counters of the take in `take.json` and in
   warning). For the test set a token (16 to 128 characters, see
   [api.md](api.md#authentication)) and send it as `Authorization: Bearer`; `/livez`, `/readyz`
   and `/metrics` stay open, and there is no TLS, so the token is readable on the network.
-- **No editing, no export, no monitoring in the UI** (the backend has the WebRTC listening path since milestone 10, see `api.md`; the UI is not connected), no playback through
-  NMOS senders, no groups, clips or markers. Recordings are the mono WAV files in the
-  library; copy them off the volume.
+- **Not measured or not verified on the platform:** listening over WebRTC with a real browser
+  and MediaMTX (latency, audio), real-time priority in the container, throughput with 64
+  channels on real disks, exports over 4 GiB, the load of an export on a running recording.
+- **Not built:** normalising in the export, marker CSV, project import with audio ZIP,
+  playback from the library to MXL/NMOS (the player), time bases other than recording time in
+  the UI, take dialog (name, note, colour), TLS (use a reverse proxy).
 - The API and the metric names beyond `mxl_recorder_build_info` and `mxl_recorder_mode` are
   a draft.
-- The UI delivered in the image is the prototype bound to the API; parts that the backend
+- The UI delivered in the image is the prototype bound to the API in live mode; parts that the backend
   does not provide yet may be missing or simulated (see [roadmap.md](roadmap.md)).
 - The image has no libmxl; the capability for the real-time priority is not verified for a
   non-root user (`TODO_`).
