@@ -1560,10 +1560,11 @@ direkt aus der Datei.
   anlegt und verfolgt. Die Auswahl (Umfang: ganze Session, gewählte Spuren, Gruppe; Zeitbereich: gesamt, Marker bis
   Marker, freier Bereich, Abschnitte zwischen Markern; Bit-Tiefe 16/24/32 Float, Dither TPDF oder aus, eine Datei je Spur
   oder je Kanal, Marker als cue, schlechte Clips, Mute/Solo anwenden, bei laufender Aufnahme der laufende Take) wird
-  als `POST /exports` gesendet. Spuren kommen aus den Eingängen, Gruppen und Marker aus `GET /project` (nur Lesen,
-  beim Öffnen des Dialogs). Der **freie Bereich** wird in Sekunden ab dem Anfang des Projekts (frühester Clip, sonst 0)
-  eingegeben und als absolute Frames gesendet (Annahme, 12.7 nennt absolute Positionen). "Markierter Bereich"
-  bleibt ausgegraut, bis die Bearbeitung angebunden ist. Die Jobliste zeigt Zustand (`queued`, `running`,
+  als `POST /exports` gesendet. Spuren kommen aus den Eingängen, Gruppen und Marker aus dem Projekt (`GET /project`,
+  siehe "Schnitt"). Der **freie Bereich** wird in Sekunden ab dem Anfang des Projekts (frühester Clip, sonst 0)
+  eingegeben und als absolute Frames gesendet (Annahme, 12.7 nennt absolute Positionen). "Markierter Bereich" ist
+  wählbar, sobald in der Timeline ein Zeitbereich markiert ist, und sendet `{kind:"selection", a, b}` (dieselben
+  absoluten Frames wie die Schnittbefehle). Die Jobliste zeigt Zustand (`queued`, `running`,
   `done`, `failed`, `cancelled`), Fortschritt (`progress.fraction`), "gedrosselt" (`throttled`), die Dateien und
   übersprungene Spuren (`skipped`); der Stand kommt aus `GET /exports` beim Start und danach aus den WebSocket-Meldungen
   `export` (`state`, `progress`, `state: "deleted"` entfernt den Job). Knöpfe: Abbrechen (wartend oder laufend),
@@ -1574,9 +1575,33 @@ direkt aus der Datei.
   auch im Show-Mode. Fehler erscheinen anhand des `code` (`nothing_to_export`, `export_queue_full`, `export_finished`,
   `export_not_done`, `show_mode`, `invalid_request`); ein fehlgeschlagener Job zeigt `error.code`
   (`source_missing`, `io_error`, `interrupted`) verständlich.
-- **Noch nicht am Backend** (in Live **ausgegraut mit dem Hinweis "folgt in einer späteren Version"**; die Oberfläche
-  tut nie so, als ob): Schnitt, Clips, Marker, Gruppen, Wiedergabe, Mute, Solo, CSV, Projekt-Datei, Take-Dialog. Die
-  simulierten Anzeigen (CPU, RAM, MXL-Flow verbunden) entfallen.
+- **Schnitt** (5, 12.7): Die Oberfläche liest `GET /project` beim Start, beim Aufnahmestart und bei jeder WebSocket-
+  Meldung `project` (Delta wird nach `revision` eingearbeitet; Lücke in der Revision oder `event: "replaced"` heisst
+  neu laden). Das Backend ist die Wahrheit: jede Änderung ist **ein Befehl** an `/project/...` (Clips: `move`, `trim`,
+  `split`, `delete`, `duplicate`, `patch` für Gain/Fade/Mute/gut-schlecht, `paste`, `sync`; `range` für Bereiche;
+  `PUT /project/envs` für die Bereichs-Pegelkurve; Marker, Gruppen, Spuren per POST/PATCH/DELETE; Take einsetzen,
+  entfernen, gut/schlecht). Undo und Redo sind `POST /project/undo|redo` (Stapel des Servers, `canUndo`/`canRedo`).
+  - **Zeit**: Das Backend rechnet in Frames (48 kHz, absolut auf der Plattformuhr), die Oberfläche in Sekunden. Der
+    Zeitursprung der Timeline ist der früheste Clip (auch laufend) bzw. der Aufnahmestart, nur abnehmend, sonst 0
+    (Annahme, `TODO_` mit dem Backend klären). `sec = (frame - ursprung) / 48000`; Marker zählen nicht für den Ursprung.
+  - **Ebenen**: Ebene Clip/Block sendet `level: "block"`, Ebene Gruppe `level: "group"`; Kanal-Ebene wirkt wie Block.
+  - **Ziehen** (Verschieben, Trimmen, Gain-Griff): die Vorschau läuft lokal, beim Loslassen geht **ein** Befehl
+    (Verschieben mit `delta` in Frames, auch auf andere Spur per `drop`). Schlägt er fehl (409 `target_busy`,
+    `drop_refused` ...), zeigt die Oberfläche die Meldung und stellt den Stand des Servers wieder her (Rollback).
+    Mute/Solo/Einklappen werden sofort gezeigt (ohne Folgen bei Fehler), alles andere erst nach der Antwort.
+  - **Laufende Aufnahme**: je scharfem Eingang ein wachsender Live-Clip (`live: true`, nicht bearbeitbar; das Backend
+    antwortet 409 `clip_recording`). Nach dem Stopp ersetzt ihn der echte Clip.
+  - **Wellenform**: `GET /takes/{id}/peaks` (Kanal 1-basiert, höchstens 512 Spalten je Kachel, Auflösung folgt dem
+    Zoom, Zwischenspeicher im Browser); fertige Takes ändern sich nie. Laufende Takes haben keine Wellenform (Backend: `TODO_`).
+  - **Zwischenablage** ist lokal (Clips wie vom Backend geliefert, Einfügen per `POST /project/clips/paste`).
+  - **Show-Mode**: gesperrt wie im Backend (alles ausser Marker setzen/umbenennen, Mute, Solo, Einklappen); ein
+    trotzdem gesendeter Befehl wird mit 409 `show_mode` als Meldung beantwortet.
+  - Fehler erscheinen auf Deutsch und Englisch anhand des `code` (`target_busy`, `drop_refused`, `clip_recording`,
+    `take_missing`, `take_incomplete`, `tracks_missing`, `group_not_empty`, `audio_unavailable`).
+- **Noch nicht am Backend oder in der Oberfläche** (in Live **ausgegraut mit dem Hinweis "folgt in einer späteren
+  Version"**; die Oberfläche tut nie so, als ob): Wiedergabe und Loop, Zeitbasis-Umschaltung, CSV, Projekt-Datei
+  (`PUT /project`), Take-Dialog (Umbenennen, Notiz, Farbe), Gruppe löschen, Spur-Monitor-Schalter, Wellenform eines
+  laufenden Takes. Die simulierten Anzeigen (CPU, RAM, MXL-Flow verbunden) entfallen.
 
 ## 14. Sicherheit und Betrieb
 
