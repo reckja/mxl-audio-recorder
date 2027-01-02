@@ -5,6 +5,9 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+### Fixed
+- Container workflow: the release step no longer fails when the GitHub release of the tag was created by hand; it adds the image digest and the notes to it.
+
 ## [0.1.0] - 2027-01-02
 
 First release for a test on the MXL platform. Contents: NMOS receivers per input (1 to 64
