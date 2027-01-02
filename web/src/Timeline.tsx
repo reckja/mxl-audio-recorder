@@ -18,6 +18,7 @@ import { rulerFormat } from './vendor/audio-ui/timeline/ruler';
 import { RangeHandles } from './Range';
 import { ClipMenu, type MenuAt } from './ClipMenu';
 import { useClockT } from './clock';
+import { isLive } from './backend/live';
 
 type Variant = 'full' | 'strip' | 'chan';
 const EPS = 0.0005;
@@ -78,8 +79,8 @@ const ClipItem = memo(function ClipItem({ c, tr, g, take, srcTr, variant, ch, h,
       {variant !== 'strip' && (
         <div className="absolute inset-x-0 bottom-0 top-(--clip-fade-top) overflow-clip text-primary" data-clip-content
           onPointerDown={(e) => { if (e.button !== 0) return; api.select(c, e, ch); api.seekAt(e, e.currentTarget); }}>
-          {bodyH > 4 && (
-            <Wave start={start} dur={c.dur} srcOffset={c.srcOffset} gain={c.muted ? -90 : c.gainDb} kind={wtr.kind} seed={seed} format={c.src ? wtr.format : cfmt}
+          {bodyH > 4 && !(recording && isLive()) && (
+            <Wave start={start} dur={c.dur} srcOffset={c.srcOffset} gain={c.muted ? -90 : c.gainDb} takeId={c.takeId} slot={wtr.id} kind={wtr.kind} seed={seed} format={c.src ? wtr.format : cfmt}
               chs={wchs} stack={variant === 'full' && wchs.length > 1 && wchs.length <= 2} pps={pps} h={bodyH} />
           )}
         </div>
@@ -331,7 +332,14 @@ export function Timeline() {
   }, [dispatch, stateRef]);
   const onClipCommitted = useCallback((value: { start: number; length: number }, details: { clip: string; target?: string; copy?: boolean; lane?: Element | null; event?: PointerEvent }) => {
     const st = stateRef.current;
-    if (st.mode === 'show' || details.target !== 'move') return;
+    if (st.mode === 'show') return;
+    if (details.target === 'trim-start' || details.target === 'trim-end') {
+      // Live: das Trimmen geht erst beim Loslassen als Kommando ans Backend (Vorschau lief lokal)
+      const [tid] = details.clip.split('~'); const lv0 = effLevel(st.level, !!details.event?.altKey);
+      dispatch({ type: 'clip_commit', id: tid, target: details.target, single: lv0 !== 'group', chanLevel: false, orig: [] });
+      return;
+    }
+    if (details.target !== 'move') return;
     const orig = snap.current.orig; const originLane = snap.current.lane;
     const [id, chs] = details.clip.split('~');
     const c = orig.find((x) => x.id === id) ?? st.clips.find((x) => x.id === id); if (!c) return;
@@ -346,6 +354,7 @@ export function Timeline() {
     if (orig.length && po && po.split('~')[0] !== c.trackId && orig.length > 1) { dispatch({ type: 'restore_clips', orig, msg: 'Spurwechsel nur mit einem einzelnen Clip: Modus Block oder Kanal wählen (oder Alt halten); der Clip bleibt liegen' }); return; }
     if (!el || el === originLane || (toTrack === c.trackId && (el.dataset.laneCh === undefined || chs === undefined || el.dataset.laneCh === chs))) {
       if (copy && orig.length) dispatch({ type: 'drag_copy', orig });
+      else dispatch({ type: 'clip_commit', id, ch: chs === undefined ? undefined : Number(chs), target: 'move', single: lv !== 'group', chanLevel: lv === 'channel', orig });
       return;
     }
     if (!toTrack) { dispatch({ type: 'restore_clips', orig, msg: 'Ablegen nicht möglich: Gruppenzeile und Kopfbereich sind kein Ziel, der Clip bleibt liegen' }); return; }

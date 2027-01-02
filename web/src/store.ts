@@ -3,6 +3,7 @@ import { clamp, h01, hash32 } from './util';
 import type { Range } from './types';
 import type { BeInput, BeRecording } from './backend/api';
 import { liveGroup, trackFromInput } from './backend/map';
+import type { ProjView } from './backend/project';
 
 let _id = 1000;
 export const uid = (p: string) => `${p}${++_id}`;
@@ -97,7 +98,8 @@ export type Action =
   | { type: 'take_resolve'; choice: 'keep' | 'bad' | 'delete'; text: string; note?: string }
   | { type: 'toggle_bad'; takeId: string } | { type: 'delete_take'; takeId: string }
   | { type: 'toast'; msg: string; ms?: number }
-  | { type: 'live_state'; inputs: BeInput[]; mode: 'edit' | 'show'; rec: BeRecording | null; elapsed: number; now: number }
+  | { type: 'live_state'; inputs: BeInput[]; mode: 'edit' | 'show'; rec: BeRecording | null; elapsed: number; now: number; view?: ProjView | null; recStart?: number }
+  | { type: 'clip_commit'; id: string; ch?: number; target: 'move' | 'trim-start' | 'trim-end'; single: boolean; chanLevel: boolean; orig: Clip[] }
   | { type: 'goto'; t: number; now: number };
 
 /** Leer = weder Clips auf der Timeline noch Kanaldaten dieser Spur in irgendeinem Take der Library */
@@ -129,7 +131,7 @@ export function linked(s: State, ids: string[]): string[] {
 
 /** Schnittposition: Schnittcursor während der Aufnahme, sonst der Cursor */
 export const editT = (s: State): number | null => (s.recording ? s.cutCursor : s.cursor);
-function targetClips(s: State, single: boolean): string[] {
+export function targetClips(s: State, single: boolean): string[] {
   let base = s.selClips;
   const et = editT(s) ?? -1;
   if (!base.length) {
@@ -838,26 +840,44 @@ export function reducer(s: State, a: Action): State {
     case 'listen_set': return { ...s, listen: { ...s.listen, [a.key]: { ...(s.listen[a.key] ?? { lvl: 0, pan: 0 }), ...a.patch } } };
     case 'toast': return { ...s, toast: T(a.msg, a.ms) };
     case 'live_state': return liveState(s, a);
+    case 'clip_commit': return s;
   }
 }
 
 // ---------------------------------------------------------------- Live-Modus (Zustand vom Backend, SPECIFICATION.md 13.2)
 /** Anzeige-relevanter Teil eines Eingangs (Zähler ändern die Spur nicht, nur lastError) */
 const inputSig = (i: BeInput) => JSON.stringify([i.label, i.name, i.nameUser, i.format, i.channels, i.armed, i.armedUnconnected, i.connection, i.live?.lastError ?? null, i.thru ?? true, i.thruLive?.active ?? false, i.thruLive?.lastError ?? null]);
+const ovSig = (t: Track) => `${t.groupId}|${t.mute}|${t.solo}|${t.expanded}|${t.folded}|${t.color ?? ''}|${t.height ?? ''}`;
 function liveState(s: State, a: Extract<Action, { type: 'live_state' }>): State {
+  const v = a.view ?? null;
+  const groups = v ? v.groups : s.groups.length ? s.groups : [liveGroup()];
+  const first = groups[0].id;
   const byId = new Map(s.tracks.map((t) => [t.id, t]));
-  const mapped = a.inputs.map((i) => { const old = byId.get(i.id); return old?.be && inputSig(old.be) === inputSig(i) ? old : trackFromInput(i, old); });
+  const rank = new Map((v?.order ?? []).map((id, k) => [id, k]));
+  const ins = v ? [...a.inputs].sort((x, y) => (rank.get(x.id) ?? 1e9) - (rank.get(y.id) ?? 1e9) || x.number - y.number) : a.inputs;
+  const mapped = ins.map((i) => {
+    const old = byId.get(i.id); const ov = v?.overlay.get(i.id);
+    const fresh = trackFromInput(i, old, ov, first);
+    return old?.be && inputSig(old.be) === inputSig(i) && ovSig(old) === ovSig(fresh) ? old : fresh;
+  });
   const same = mapped.length === s.tracks.length && mapped.every((t, k) => t === s.tracks[k]);
   const tracks = same ? s.tracks : mapped;
-  let next: State = { ...s, tracks, groups: s.groups.length ? s.groups : [liveGroup()], mode: a.mode, timebase: 'rec', takes: s.takes.length ? [] : s.takes, clips: s.clips.length ? [] : s.clips, markers: s.markers.length ? [] : s.markers };
+  const clips = v ? v.clips : s.clips.length ? [] : s.clips;
+  const ids = new Set(clips.map((c) => c.id));
+  let next: State = {
+    ...s, tracks, groups, mode: a.mode, timebase: 'rec', takes: v ? v.takes : s.takes.length ? [] : s.takes, clips,
+    markers: v ? v.markers : s.markers.length ? [] : s.markers, envs: v ? v.envs : s.envs,
+    selClips: s.selClips.every((id) => ids.has(id)) ? s.selClips : s.selClips.filter((id) => ids.has(id)),
+    selMarker: s.selMarker && v && !v.markers.some((m) => m.id === s.selMarker) ? null : s.selMarker,
+  };
   if (a.rec) {
-    const t0 = a.now - a.elapsed * 1000;
+    const t0 = a.now - a.elapsed * 1000; const st = a.recStart ?? 0;
     if (!s.recording || s.recording.takeId !== a.rec.takeId) {
       const trackIds = tracks.filter((t) => t.armed && t.be && (t.be.connection.state === 'connected' || t.be.connection.state === 'no_signal')).map((t) => t.id);
-      next = { ...next, recording: { takeId: a.rec.takeId, start: 0, origStart: 0, trackIds, ring: false }, playing: true, playFrom: 0, playStartedAt: t0, cursor: 0, selClips: [] };
+      next = { ...next, recording: { takeId: a.rec.takeId, start: st, origStart: st, trackIds, ring: false }, playing: true, playFrom: st, playStartedAt: t0, cursor: st, selClips: [] };
     } else if (Math.abs(s.playStartedAt - t0) > 250) next = { ...next, playStartedAt: t0 };
   } else if (s.recording) {
-    next = { ...next, recording: null, playing: false, cursor: Math.max(0, (a.now - s.playStartedAt) / 1000), cutCursor: null };
+    next = { ...next, recording: null, playing: false, cursor: Math.max(0, s.playFrom + (a.now - s.playStartedAt) / 1000), cutCursor: null };
   }
   return next;
 }

@@ -16,7 +16,7 @@ import { LearnBar, LearnDialog } from './LearnUI';
 import { SysStats } from './sysstats';
 import { bindLearnCtx, getLearn, handleKey, installLearnClicks, runAction, stopLearn, useLearn } from './learn';
 import { setLang, t } from './i18n';
-import { isLive, makeLiveDispatch, startLive } from './backend/live';
+import { isLive, makeLiveDispatch, startLive, useLive } from './backend/live';
 import { LiveStatusBar, TokenDialog } from './LiveBar';
 import { LiveRingDialog } from './LiveRing';
 import { LiveExportDialog } from './LiveExport';
@@ -45,6 +45,7 @@ export default function App() {
   const live = isLive();
   const [hist, rawDispatch] = useReducer(histReducer, undefined, live ? initLiveHist : initHist);
   const state = hist.s;
+  const lv = useLive();
   const stateRef = useRef(state); stateRef.current = state;
   // Live-Modus: Aktionen der Oberfläche gehen über die Backend-Schicht (backend/live.ts); Demo-Modus: unverändert der Reducer
   const dispatch = useMemo(() => (live ? makeLiveDispatch(rawDispatch, () => stateRef.current) : rawDispatch), [live]);
@@ -132,7 +133,7 @@ export default function App() {
   const armed = state.tracks.filter((t) => t.armed).length;
   const d = state.dialog;
   return (
-    <Ctx.Provider value={{ state, dispatch, stateRef, canUndo: hist.past.length > 0 && !state.recording, canRedo: hist.future.length > 0 && !state.recording }}>
+    <Ctx.Provider value={{ state, dispatch, stateRef, canUndo: live ? lv.canUndo : hist.past.length > 0 && !state.recording, canRedo: live ? lv.canRedo : hist.future.length > 0 && !state.recording }}>
       <div className={`app ${state.mode} ${learnSt.on ? 'learning-on' : ''}`} key={state.settings.lang} style={{ ['--hw' as string]: `${state.settings.headerW}px` }}>
         <TopBar />
         <Toolbar />

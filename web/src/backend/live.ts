@@ -1,19 +1,21 @@
 import { useSyncExternalStore, type Dispatch } from 'react';
 import type { Action } from '../store';
 import { FORMAT_CH, type State } from '../types';
-import { api, ApiError, probeBackend, type BeExport, type BeInput, type BeLive, type BeRecording, type BeRing, type BeRingStatus, type BeState, type BeStatus, type BeTake, type BeThruLive } from './api';
+import { api, ApiError, type BeOutcome, probeBackend, type BeExport, type BeInput, type BeLive, type BeRecording, type BeRing, type BeRingStatus, type BeState, type BeStatus, type BeTake, type BeThruLive } from './api';
 import { closeMonitor, setMonitor, type MonSel } from './monitor';
 import { errMsg, SOON_TOAST } from './messages';
 import { openWs, type WsStatus } from './ws';
+import { handleEdit } from './edit';
+import { applyOutcome, buildView, clearLive, noteOrigin, resetProject, setProject, toUi } from './project';
 
 /** Live-Modus (SPECIFICATION.md 13.2): eigene Schicht zwischen Oberfläche und Backend. Der Demo-Code bleibt unberührt; im Live-Modus
  *  werden Aktionen der Oberfläche hier abgefangen und an das Backend geschickt, der Zustand kommt vom Server zurück (live_state). */
 
 export interface LiveSnap {
   conn: WsStatus; version: string | null; engine: BeState['engine'] | null; status: BeStatus | null;
-  takes: BeTake[]; takesLoaded: boolean; gapEvents: number; gapFrames: number; lives: Record<string, BeLive | null>; ring: BeRing | null; exports: BeExport[];
+  takes: BeTake[]; takesLoaded: boolean; gapEvents: number; gapFrames: number; lives: Record<string, BeLive | null>; ring: BeRing | null; exports: BeExport[]; canUndo: boolean; canRedo: boolean; projectLoaded: boolean;
 }
-let snap: LiveSnap = { conn: 'connecting', version: null, engine: null, status: null, takes: [], takesLoaded: false, gapEvents: 0, gapFrames: 0, lives: {}, ring: null, exports: [] };
+let snap: LiveSnap = { conn: 'connecting', version: null, engine: null, status: null, takes: [], takesLoaded: false, gapEvents: 0, gapFrames: 0, lives: {}, ring: null, exports: [], canUndo: false, canRedo: false, projectLoaded: false };
 const subs = new Set<() => void>();
 const set = (p: Partial<LiveSnap>) => { snap = { ...snap, ...p }; subs.forEach((f) => f()); };
 export const useLive = (): LiveSnap => useSyncExternalStore((l) => { subs.add(l); return () => { subs.delete(l); }; }, () => snap);
@@ -43,7 +45,32 @@ const SR = 48000;
 const recElapsed = (now: number) => (rec ? Math.max(0, recBase + (now - recBaseAt) / 1000) : 0);
 
 const byNumber = (a: BeInput, b: BeInput) => a.number - b.number;
-const push = () => { const now = performance.now(); rawDispatch?.({ type: 'live_state', inputs, mode, rec, elapsed: recElapsed(now), now }); };
+const push = () => {
+  const now = performance.now();
+  if (rec) noteOrigin(rec.startIndex);
+  const view = buildView(snap.takes, inputs);
+  if (view && (view.canUndo !== snap.canUndo || view.canRedo !== snap.canRedo || !snap.projectLoaded)) set({ canUndo: view.canUndo, canRedo: view.canRedo, projectLoaded: true });
+  rawDispatch?.({ type: 'live_state', inputs, mode, rec, elapsed: recElapsed(now), now, view, recStart: rec ? Math.max(0, toUi(rec.startIndex)) : 0 });
+};
+/** Der Serverzustand gilt wieder (verwirft lokale Vorschauen, z. B. nach einem abgelehnten Kommando) */
+export const resync = () => push();
+export const getTakes = () => snap.takes;
+export { toast };
+/** Projekt neu laden (Start, Wiederverbinden, Lücke in der Revision, Aufnahmestart für die virtuellen Clips) */
+let loading: Promise<void> | null = null;
+export function loadProject(): Promise<void> {
+  if (loading) return loading;
+  loading = api.project().then((p) => { setProject(p); push(); }).catch((e) => { if (!(e instanceof ApiError && (e.code === 'network' || e.status === 404))) fail(e); }).finally(() => { loading = null; });
+  return loading;
+}
+/** Ein Kommando der Projekt-API: die Antwort wird angewendet (Revision geprüft), danach `after`; bei Fehler Meldung und Serverzustand */
+export async function runCmd(f: () => Promise<BeOutcome>, after?: (o: BeOutcome) => void): Promise<void> {
+  try {
+    const o = await f();
+    if (!applyOutcome(o)) await loadProject(); else push();
+    after?.(o);
+  } catch (e) { fail(e); push(); }
+}
 const lastErr = (l: BeInput['live']) => !!l?.lastError;
 const toast = (msg: string, ms = 5000) => rawDispatch?.({ type: 'toast', msg, ms });
 const fail = (e: unknown) => toast(errMsg(e));
@@ -83,13 +110,14 @@ function upsertExport(j: BeExport) {
   set({ exports: snap.exports.some((x) => x.id === j.id) ? snap.exports.map((x) => (x.id === j.id ? j : x)) : [...snap.exports, j] });
 }
 async function refreshTakes() {
-  try { const r = await api.takes(); set({ takes: r.takes, takesLoaded: true }); } catch (e) { if (!(e instanceof ApiError && e.code === 'network')) fail(e); }
+  try { const r = await api.takes(); set({ takes: r.takes, takesLoaded: true }); push(); } catch (e) { if (!(e instanceof ApiError && e.code === 'network')) fail(e); }
 }
-function addTake(t: BeTake) { set({ takes: [...snap.takes.filter((x) => x.id !== t.id), t] }); }
+function addTake(t: BeTake) { set({ takes: [...snap.takes.filter((x) => x.id !== t.id), t] }); push(); }
 
 function onMessage(m: { type: string; [k: string]: unknown }) {
   switch (m.type) {
-    case 'state': applyState(m.state as BeState); void refreshTakes(); void refreshExports(); break;
+    case 'state': applyState(m.state as BeState); void refreshTakes(); void refreshExports(); void loadProject(); break;
+    case 'project': { const ok = m.event !== 'replaced' && applyOutcome(m as never); if (ok) push(); else void loadProject(); break; }
     case 'export': if (m.job) upsertExport(m.job as BeExport); break;
     case 'input': {
       const i = m.input as BeInput | null; const ev = m.event as string;
@@ -101,6 +129,7 @@ function onMessage(m: { type: string; [k: string]: unknown }) {
     case 'recording': {
       const r = m.recording as BeRecording | null; const t = m.take as BeTake | null;
       setRec(r);
+      if (r) void loadProject(); else clearLive();
       if (t) { addTake(t); void refreshTakes(); }
       push(); break;
     }
@@ -136,7 +165,7 @@ export function startLive(raw: Dispatch<Action>): () => void {
   let stopped = false;
   let close: () => void = () => {}; let checking = false;
   // Erst der Zustand (ein 401 fragt hier nach dem Token), dann der WebSocket mit dem Token als Unterprotokoll
-  void api.state().then((st) => { if (!stopped) { applyState(st); void refreshTakes(); } }).catch(() => { /* der WebSocket liefert den Zustand nach dem Aufbau */ }).then(() => {
+  void api.state().then((st) => { if (!stopped) { applyState(st); void refreshTakes(); void loadProject(); } }).catch(() => { /* der WebSocket liefert den Zustand nach dem Aufbau */ }).then(() => {
     if (stopped) return;
     close = openWs({
       onMessage,
@@ -145,7 +174,7 @@ export function startLive(raw: Dispatch<Action>): () => void {
       onRejected: () => { if (checking) return; checking = true; void api.state().catch(() => {}).finally(() => { checking = false; }); },
     });
   });
-  return () => { stopped = true; close(); closeMonitor(); rawDispatch = null; };
+  return () => { stopped = true; close(); closeMonitor(); rawDispatch = null; resetProject(); };
 }
 
 // ---------------------------------------------------------------- Befehle (Oberfläche -> Backend)
@@ -198,15 +227,20 @@ function applyListen(raw: Dispatch<Action>, s: State, listen: State['listen']) {
 // ---------------------------------------------------------------- Abfangen der Aktionen
 /** Aktionen, die im Live-Modus rein lokal (Ansicht, Auswahl) bleiben */
 const LOCAL = new Set<string>(['set', 'set_settings', 'set_pps', 'toast', 'select_clips', 'select_clip', 'select_rect', 'select_marker', 'select_track', 'set_selection',
-  'confirm_open', 'confirm_close', 'seek', 'goto', 'track_height', 'undo', 'redo', 'live_state']);
+  'confirm_open', 'confirm_close', 'seek', 'goto', 'live_state', 'clip_edit']);
 const LOCAL_TRACK_PATCH = new Set(['color', 'height']);
 
 /** Umhüllt den Reducer-Dispatch: Backend-Aktionen gehen ans Backend, rein lokale Aktionen an den Reducer, alles andere wird
  *  mit dem Hinweis "folgt in einer späteren Version" abgelehnt (nie stillschweigend so tun als ob). */
 export function makeLiveDispatch(raw: Dispatch<Action>, get: () => State): Dispatch<Action> {
   const soon = () => raw({ type: 'toast', msg: SOON_TOAST });
+  // Mehrere Aktionen im selben Ereignis (Menü: erst Auswahl, dann Befehl): der Reducer hat die Auswahl noch nicht übernommen, sie gilt aber schon
+  let pendingSel: string[] | null = null;
   return (a: Action) => {
-    const s = get();
+    let s = get();
+    if (pendingSel) s = { ...s, selClips: pendingSel };
+    if (a.type === 'select_clips' && !a.additive) { pendingSel = a.ids; setTimeout(() => { pendingSel = null; }, 0); }
+    if (handleEdit(a, s, raw)) return;
     if (LOCAL.has(a.type)) { raw(a); return; }
     switch (a.type) {
       case 'record': if (!s.recording) void liveCmd.record(); return;
@@ -215,11 +249,9 @@ export function makeLiveDispatch(raw: Dispatch<Action>, get: () => State): Dispa
         return;
       case 'set_mode': raw({ type: 'confirm_close' }); void liveCmd.setMode(a.mode); return;
       case 'arm_all': case 'group_flag':
-        if (a.type === 'group_flag' && a.flag !== 'armed') { if (a.flag === 'collapsed') raw(a); else soon(); return; }
         if (s.recording) { raw(a); return; } // Scharfschalten während der Aufnahme bleibt gesperrt (Prototyp-Regel)
         void liveCmd.armAll(!(s.tracks.length > 0 && s.tracks.every((t) => t.armed))); return;
       case 'track_flag':
-        if (a.flag === 'expanded' || a.flag === 'folded') { raw(a); return; }
         if (a.flag === 'armed') {
           if (s.recording) { raw(a); return; }
           const tr = s.tracks.find((t) => t.id === a.id); if (tr) void liveCmd.setArmed(a.id, !tr.armed); return;

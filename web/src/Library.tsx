@@ -121,7 +121,7 @@ export function Library() {
   );
 }
 
-function MarkerRow({ m }: { m: Marker }) {
+export function MarkerRow({ m }: { m: Marker }) {
   const { state: s, dispatch } = useApp();
   const [edit, setEdit] = useState(false);
   const locked = s.mode === 'show';

@@ -6,6 +6,7 @@ import { api, downloadExport, type BeExport, type BeProject } from './backend/ap
 import { getToken } from './backend/auth';
 import { liveCmd, useLive } from './backend/live';
 import { errMsg } from './backend/messages';
+import { getOrigin } from './backend/project';
 
 const SR = 48000;
 const ERR_TXT: Record<string, string> = {
@@ -55,7 +56,7 @@ export function LiveExportDialog() {
   const [scope, setScope] = useState<'all' | 'tracks' | 'group'>('all');
   const [checked, setChecked] = useState<string[]>(s.selTracks);
   const [groupId, setGroupId] = useState('');
-  const [range, setRange] = useState<'all' | 'markers' | 'free' | 'sections'>('all');
+  const [range, setRange] = useState<'all' | 'markers' | 'free' | 'sections' | 'sel'>('all');
   const [mA, setMA] = useState(''); const [mB, setMB] = useState('');
   const [freeA, setFreeA] = useState(0); const [freeB, setFreeB] = useState(60);
   const [secs, setSecs] = useState<string[] | null>(null);
@@ -67,21 +68,21 @@ export function LiveExportDialog() {
   const a0 = mA || ms[0]?.id || ''; const b0 = mB || ms[1]?.id || '';
   const secIds = secs ?? ms.slice(0, -1).map((m) => m.id);
   const gid = groupId || groups[0]?.id || '';
-  const start0 = Math.min(...(proj?.clips ?? []).filter((c) => !c.live).map((c) => c.start), Infinity);
-  const origin = Number.isFinite(start0) ? start0 : 0; // Anfang des Projekts: der freie Bereich zählt ab hier
+  const origin = getOrigin(); // Anfang des Projekts (wie die Zeitachse der Timeline): der freie Bereich und die Auswahl zählen ab hier
+  const tsel = s.selection;
   const noTracks = scope === 'tracks' && checked.length === 0;
-  const noRange = (range === 'markers' && (!a0 || !b0 || a0 === b0)) || (range === 'sections' && secIds.length === 0) || (range === 'free' && !(freeB > freeA));
+  const noRange = (range === 'markers' && (!a0 || !b0 || a0 === b0)) || (range === 'sections' && secIds.length === 0) || (range === 'free' && !(freeB > freeA)) || (range === 'sel' && !tsel);
   const go = () => {
     const body: Record<string, unknown> = {};
     if (scope === 'tracks') body.tracks = checked; else if (scope === 'group') body.groupId = gid;
     body.range = range === 'all' ? { kind: 'all' } : range === 'free' ? { kind: 'free', a: origin + Math.round(freeA * SR), b: origin + Math.round(freeB * SR) }
-      : range === 'markers' ? { kind: 'markers', from: a0, to: b0 } : { kind: 'sections', markers: secIds };
+      : range === 'sel' && tsel ? { kind: 'selection', a: origin + Math.round(tsel.a * SR), b: origin + Math.round(tsel.b * SR) } : range === 'markers' ? { kind: 'markers', from: a0, to: b0 } : { kind: 'sections', markers: secIds };
     Object.assign(body, { bitDepth: bits, dither, split, container: 'auto', markers: cue ? 'cue' : 'none', includeBad: bad, applyMuteSolo: ms6 });
     if (rec && !running) body.includeRunning = false;
     void liveCmd.createExport(body);
   };
   const jobs = [...l.exports].sort((a, b) => b.createdUnix - a.createdUnix);
-  const sel = (id: string, v: string, set: (x: string) => void) => <select data-export-marker={id} value={v} onChange={(e) => { set(e.target.value); setRange('markers'); }}>{ms.map((m) => <option key={m.id} value={m.id}>{m.name} ({(m.t / SR).toFixed(1)} s)</option>)}</select>;
+  const sel = (id: string, v: string, set: (x: string) => void) => <select data-export-marker={id} value={v} onChange={(e) => { set(e.target.value); setRange('markers'); }}>{ms.map((m) => <option key={m.id} value={m.id}>{m.name} ({((m.t - origin) / SR).toFixed(1)} s)</option>)}</select>;
   return (
     <Modal title="Exportieren" width={760} onClose={close}>
       <div data-live-export>
@@ -105,7 +106,7 @@ export function LiveExportDialog() {
               <div className="mkpair">{sel('a', a0, setMA)}<span>bis</span>{sel('b', b0, setMB)}</div></div>
             <label className="radio"><input type="radio" data-export-range="free" checked={range === 'free'} onChange={() => setRange('free')} /> Freier Zeitbereich
               <input type="number" className="num" data-export-free-a value={freeA} min={0} onChange={(e) => { setFreeA(Number(e.target.value)); setRange('free'); }} /> bis <input type="number" className="num" data-export-free-b value={freeB} min={0} onChange={(e) => { setFreeB(Number(e.target.value)); setRange('free'); }} /> s</label>
-            <label className="radio soon" title={t('folgt in einer späteren Version')}><input type="radio" data-export-range="sel" disabled checked={false} readOnly /> {t('Markierter Bereich (folgt in einer späteren Version)')}</label>
+            <label className={`radio ${tsel ? '' : 'soon'}`} title={tsel ? undefined : t('Erst einen Zeitbereich im Lineal markieren')}><input type="radio" data-export-range="sel" disabled={!tsel} checked={range === 'sel' && !!tsel} onChange={() => setRange('sel')} /> {t('Markierter Bereich')}{tsel ? ` (${tsel.a.toFixed(2)} bis ${tsel.b.toFixed(2)} s)` : ''}</label>
             <label className="radio"><input type="radio" data-export-range="sections" disabled={ms.length < 2} checked={range === 'sections'} onChange={() => setRange('sections')} /> Mehrere Abschnitte zwischen Markern</label>
             {range === 'sections' && <div className="chk-list" data-export-sections>{ms.slice(0, -1).map((m, i) => <label key={m.id} className="check"><input type="checkbox" checked={secIds.includes(m.id)} onChange={() => setSecs(secIds.includes(m.id) ? secIds.filter((x) => x !== m.id) : [...secIds, m.id])} /> {m.name} &rarr; {ms[i + 1].name}</label>)}</div>}
           </fieldset>

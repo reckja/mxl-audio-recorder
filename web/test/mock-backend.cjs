@@ -5,6 +5,7 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { createProject } = require('./mock-project.cjs');
 
 const SR = 48000;
 function frame(text) {
@@ -27,7 +28,7 @@ function startMock(opts = {}) {
     project: { groups: [{ id: 'g1', name: 'Gruppe 1', color: '#4f8fd6', collapsed: false }], markers: [{ id: 'm1', t: 48000, name: 'Intro' }, { id: 'm2', t: 480000, name: 'Outro' }], clips: [] },
     monitor: { available: true, whepStatus: 201, sessions: {}, limit: 8, unsupportedNoChannel: true },
   };
-  const log = []; const clients = new Set(); const timers = [];
+  const log = []; const clients = new Set(); const timers = []; const clock0 = Date.now();
   const uuid = () => crypto.randomUUID();
   const mkInput = () => {
     const n = st.next++;
@@ -61,9 +62,10 @@ function startMock(opts = {}) {
   const send = (s, m) => { try { s.write(frame(JSON.stringify(m))); } catch { /* Client weg */ } };
   const bcast = (m) => clients.forEach((s) => send(s, m));
   const evt = (event, i) => bcast({ type: 'input', event, id: i.id, input: i ? view(i) : null });
-  const takeView = (t) => ({ id: t.id, name: t.name, createdUnix: t.createdUnix, complete: t.complete, ring: !!t.ring, good: !!t.good, recovered: false, startIndex: 0, sampleRate: SR, fileFormat: 'wav', durationFrames: t.complete ? t.frames : null,
-    files: t.complete ? t.slots.flatMap((s) => Array.from({ length: s.ch }, (_, c) => ({ slot: s.id, channel: c, part: 0, file: `${s.id}-${c}.wav`, startIndex: 0, frames: t.frames }))) : [] });
+  const takeView = (t) => ({ id: t.id, name: t.name, createdUnix: t.createdUnix, complete: t.complete, ring: !!t.ring, good: !!t.good, recovered: false, startIndex: t.startIndex ?? 0, sampleRate: SR, fileFormat: 'wav', durationFrames: t.complete ? t.frames : null,
+    files: t.complete ? t.slots.flatMap((s) => Array.from({ length: s.ch }, (_, c) => ({ slot: s.id, channel: c, part: 0, file: `${s.id}-${c}.wav`, startIndex: t.startIndex ?? 0, frames: t.frames }))) : [] });
 
+  const proj = createProject(st, { bcast, SR }); st.proj = proj;
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(body === undefined ? '' : JSON.stringify(body)); };
   const err = (res, code, c, message = c) => json(res, code, { error: { code: c, message } });
   const body = (req) => new Promise((ok) => { let d = ''; req.on('data', (c) => (d += c)); req.on('end', () => { if (/sdp/.test(req.headers['content-type'] ?? '')) { ok({ sdp: d }); return; } try { ok(d ? JSON.parse(d) : {}); } catch { ok(null); } }); });
@@ -112,17 +114,25 @@ function startMock(opts = {}) {
       const slots = st.inputs.filter((i) => i.armed && (i.connection.state === 'connected' || i.connection.state === 'no_signal'));
       if (!slots.length) return err(res, 409, 'nothing_armed', 'no armed input is connected');
       const id = crypto.randomBytes(16).toString('hex'); st.recStart = Date.now();
-      st.recording = { takeId: id, name: b.name || `Take ${id.slice(0, 8)}`, startIndex: 1000, ring: st.ring.on };
+      st.recording = { takeId: id, name: b.name || `Take ${id.slice(0, 8)}`, startIndex: 1000000 + Math.round((Date.now() - clock0) / 1000 * SR), ring: st.ring.on };
       bcast({ type: 'recording', recording: st.recording, take: null }); return json(res, 201, { recording: st.recording });
     }
     if (r === '/transport/stop' && m === 'POST') {
       if (!st.recording) return err(res, 409, 'not_recording');
       const slots = st.inputs.filter((i) => i.armed && i.connection.state !== 'disconnected').map((i) => ({ id: i.id, ch: i.channels }));
-      const t = { id: st.recording.takeId, name: st.recording.name, createdUnix: Math.floor(st.recStart / 1000), complete: true, frames: Math.round((Date.now() - st.recStart) / 1000 * SR), slots, ring: st.recording.ring, good: false };
-      st.takes.push(t); st.recording = null; bcast({ type: 'recording', recording: null, take: takeView(t) }); return json(res, 200, { take: takeView(t) });
+      const t = { id: st.recording.takeId, name: st.recording.name, createdUnix: Math.floor(st.recStart / 1000), complete: true, frames: Math.round((Date.now() - st.recStart) / 1000 * SR), slots, ring: st.recording.ring, good: false, startIndex: st.recording.startIndex };
+      st.takes.push(t); st.recording = null; bcast({ type: 'recording', recording: null, take: takeView(t) }); proj.placeTake(t); return json(res, 200, { take: takeView(t) });
     }
     if (r === '/takes' && m === 'GET') return json(res, 200, { takes: [...st.takes, ...(st.recording ? [{ id: st.recording.takeId, name: st.recording.name, createdUnix: Math.floor(st.recStart / 1000), complete: false, slots: [] }] : [])].map(takeView) });
-    if (r === '/project' && m === 'GET') return json(res, 200, { format: 'arec-project', version: 1, nextId: 10, revision: 1, canUndo: false, canRedo: false, groups: st.project.groups, tracks: st.inputs.map((i) => ({ id: i.id, name: i.name ?? i.label, format: i.format ?? 'mono', groupId: 'g1', mute: false, solo: false, expanded: false, folded: false })), takes: [], clips: st.project.clips, markers: st.project.markers, envs: [] });
+    if (proj.handle(m, r, b, res, json, err)) return;
+    if ((mm = /^\/takes\/([\w-]+)\/peaks$/.exec(r)) && m === 'GET') {
+      const t = st.takes.find((x) => x.id === mm[1]); if (!t) return err(res, 404, 'not_found');
+      if (!t.complete) return err(res, 409, 'take_incomplete');
+      const q = Object.fromEntries(url.searchParams); const cols = Number(q.columns); const from = Number(q.from), to = Number(q.to);
+      (st.peakLog ??= []).push({ takeId: t.id, slot: q.slot, channel: Number(q.channel), columns: cols, from, to });
+      const min = [], max = []; for (let c = 0; c < cols; c++) { const v = 0.5 + 0.4 * Math.sin((from / 4800 + c) * 0.7 + Number(q.channel)); min.push(-v); max.push(v); }
+      return json(res, 200, { takeId: t.id, slot: q.slot, channel: Number(q.channel), from, to, columns: cols, framesPerColumn: (to - from) / cols, min, max });
+    }
     if (r === '/exports' && m === 'GET') return json(res, 200, { exports: st.exports.map(jobView) });
     if (r === '/exports' && m === 'POST') {
       if (st.mode === 'show') return err(res, 409, 'show_mode');
@@ -195,7 +205,7 @@ function startMock(opts = {}) {
       if (m === 'DELETE') {
         if (st.recording && st.recording.takeId === mm[1]) return err(res, 409, 'take_running');
         const k = st.takes.findIndex((t) => t.id === mm[1]); if (k < 0) return err(res, 404, 'not_found');
-        st.takes.splice(k, 1); return json(res, 204);
+        st.takes.splice(k, 1); proj.forgetTake(mm[1]); return json(res, 204);
       }
     }
     return err(res, 404, 'not_found');
@@ -238,6 +248,11 @@ function startMock(opts = {}) {
         if (name && !i.nameUser) i.name = name; evt('connected', i);
       },
       setInput(id, patch) { const i = st.inputs.find((x) => x.id === id); Object.assign(i, patch); evt('state', i); },
+      /** Fertigen Take anlegen (wie nach einer Aufnahme): Bibliothek, WebSocket, Clips auf die Spuren */
+      addTake({ id, name = id, slots, frames, startIndex, createdUnix }) {
+        const t = { id, name, createdUnix: createdUnix ?? Math.floor(Date.now() / 1000), complete: true, frames, slots, ring: false, good: false, startIndex };
+        st.takes.push(t); bcast({ type: 'recording', recording: null, take: takeView(t) }); st.proj.placeTake(t); return t;
+      },
       setEngine(e) { Object.assign(st.engine, e); },
       setRingStatus(p) { Object.assign(st.ringStatus, p); bcast({ type: 'ring', event: 'segment', ring: ringView() }); },
       send(m2) { bcast(m2); },

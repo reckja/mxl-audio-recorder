@@ -39,8 +39,28 @@ export interface BeExport {
   throttled: boolean; recording: boolean; estimatedBytes: number; files: BeExportFile[]; skipped: { track: string; reason: string }[]; clippedSamples: number; error: { code: string; message: string } | null;
 }
 export type BeExportRange = { kind: 'all' } | { kind: 'free' | 'selection'; a: number; b: number } | { kind: 'markers'; from: string; to: string } | { kind: 'sections'; markers?: string[] };
-/** Projekt, nur Lesen (Gruppen, Marker und Anfang für den Export-Dialog) */
-export interface BeProject { groups: { id: string; name: string }[]; tracks: { id: string; groupId: string }[]; clips: { start: number; live?: boolean }[]; markers: { id: string; t: number; name: string }[] }
+/** Projekt (SPECIFICATION.md 12.7): Zeit in Frames (48 kHz) auf dem Takt der Plattform, Kanalindizes 0-basiert */
+export type BeFadeShape = 'fast' | 'linear' | 'slow' | 'smooth';
+export interface BeGroup { id: string; name: string; color: string; collapsed: boolean }
+export interface BeTrackP { id: string; name: string; format: string; nmosId?: string | null; groupId: string; color?: string; mute: boolean; solo: boolean; expanded: boolean; folded: boolean; height?: number }
+export interface BeTakeMeta { id: string; name?: string; note: string; bad: boolean; color?: string }
+export interface BeClip {
+  id: string; trackId: string; takeId: string; start: number; dur: number; srcOffset: number; gainDb: number; refAlign: number; chOffset: number[];
+  color?: string; muted?: boolean; bad?: boolean; fadeIn: number; fadeOut: number; fadeInShape: BeFadeShape; fadeOutShape: BeFadeShape;
+  fmt?: string; chTaken?: number[]; src?: { trackId: string; ch: number }; live?: boolean;
+}
+export interface BeMarker { id: string; t: number; name: string; takeId?: string }
+export interface BeEnv { id: string; a: number; b: number; gainDb: number; fadeIn: number; fadeOut: number; inShape: BeFadeShape; outShape: BeFadeShape }
+export interface BeColl<T> { upsert: T[]; remove: string[] }
+export interface BeDelta { groups?: BeColl<BeGroup>; tracks?: BeColl<BeTrackP>; takes?: BeColl<BeTakeMeta>; clips?: BeColl<BeClip>; markers?: BeColl<BeMarker>; envs?: BeColl<BeEnv>; order?: { groups?: string[]; tracks?: string[] } }
+export interface BeProject {
+  groups: BeGroup[]; tracks: BeTrackP[]; takes: BeTakeMeta[]; clips: BeClip[]; markers: BeMarker[]; envs: BeEnv[]; revision: number; canUndo: boolean; canRedo: boolean;
+}
+/** Antwort jedes Änderungskommandos (und Inhalt der WebSocket-Meldung `project`, dort mit `event`) */
+export interface BeOutcome { revision: number; canUndo: boolean; canRedo: boolean; changed: boolean; created: string[]; delta: BeDelta; removed?: BeClip[]; clamped?: boolean }
+export interface BePeaks { takeId: string; slot: string; channel: number; from: number; to: number; columns: number; framesPerColumn: number; min: number[]; max: number[] }
+export type BeLevel = 'group' | 'block' | 'channel';
+export interface BeClipPatch { gainDb?: number; muted?: boolean; bad?: boolean | null; color?: string | null; fadeIn?: number; fadeOut?: number; fadeInShape?: BeFadeShape; fadeOutShape?: BeFadeShape; chOffset?: number[] }
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -94,6 +114,23 @@ export const api = {
   keepalive: (session: string) => req<void>('POST', `/monitor/${session}/keepalive`),
   deleteMonitor: (session: string) => req<void>('DELETE', `/monitor/${session}`),
   project: () => req<BeProject>('GET', '/project'),
+  undo: () => req<BeOutcome>('POST', '/project/undo'),
+  redo: () => req<BeOutcome>('POST', '/project/redo'),
+  createGroup: (b: { name?: string; color?: string }) => req<BeOutcome>('POST', '/project/groups', b),
+  patchGroup: (id: string, b: { name?: string; color?: string; index?: number; collapsed?: boolean }) => req<BeOutcome>('PATCH', `/project/groups/${encodeURIComponent(id)}`, b),
+  patchTrack: (id: string, b: { groupId?: string; index?: number; color?: string | null; height?: number | null; mute?: boolean; solo?: boolean; expanded?: boolean; folded?: boolean; coalesce?: string }) => req<BeOutcome>('PATCH', `/project/tracks/${encodeURIComponent(id)}`, b),
+  clips: (op: 'split' | 'delete' | 'duplicate' | 'move' | 'drop' | 'trim' | 'patch' | 'paste', b: Record<string, unknown>) => req<BeOutcome>('POST', `/project/clips/${op}`, b),
+  syncClip: (id: string) => req<BeOutcome>('POST', `/project/clips/${encodeURIComponent(id)}/sync`),
+  range: (b: { op: 'mute' | 'delete' | 'cut' | 'copy' | 'duplicate' | 'normalize'; a: number; b: number; trackIds?: string[] }) => req<BeOutcome>('POST', '/project/range', b),
+  putEnv: (b: Record<string, unknown>) => req<BeOutcome>('PUT', '/project/envs', b),
+  createMarker: (b: { t: number; name?: string }) => req<BeOutcome>('POST', '/project/markers', b),
+  patchMarker: (id: string, b: { t?: number; name?: string; coalesce?: string }) => req<BeOutcome>('PATCH', `/project/markers/${encodeURIComponent(id)}`, b),
+  deleteMarker: (id: string) => req<BeOutcome>('DELETE', `/project/markers/${encodeURIComponent(id)}`),
+  patchProjectTake: (id: string, b: { name?: string | null; note?: string; bad?: boolean; color?: string | null }) => req<BeOutcome>('PATCH', `/project/takes/${encodeURIComponent(id)}`, b),
+  insertTake: (id: string, b: { at: number; trackIds?: string[] }) => req<BeOutcome>('POST', `/project/takes/${encodeURIComponent(id)}/insert`, b),
+  removeTake: (id: string) => req<BeOutcome>('POST', `/project/takes/${encodeURIComponent(id)}/remove`),
+  peaks: (takeId: string, q: { slot: string; channel: number; columns: number; from: number; to: number }) =>
+    req<BePeaks>('GET', `/takes/${encodeURIComponent(takeId)}/peaks?slot=${encodeURIComponent(q.slot)}&channel=${q.channel}&columns=${q.columns}&from=${q.from}&to=${q.to}`),
   exports: () => req<{ exports: BeExport[] }>('GET', '/exports'),
   createExport: (body: Record<string, unknown>) => req<BeExport>('POST', '/exports', body),
   cancelExport: (id: string) => req<BeExport>('POST', `/exports/${id}/cancel`),
