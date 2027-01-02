@@ -5,6 +5,18 @@ versioning follows SemVer.
 
 ## [Unreleased]
 
+## [0.1.0] - 2027-01-02
+
+First release for a test on the MXL platform. Contents: NMOS receivers per input (1 to 64
+channels, created at run time), recording of MXL flows to one mono WAV file per channel
+(32-bit float, BWF `bext`/iXML), takes, ring recording, pass-through with an NMOS sender per
+input, listening over WebRTC (downmix, Opus, MediaMTX, WHEP), non-destructive editing on a
+project model with undo/redo and waveforms, export (BWF/RF64, 16/24/32f, dither), optional
+token authentication (`API_TOKEN`), REST API and WebSocket (`/api/v1`, draft), metrics and
+probes, and the web UI in live mode. Many values are proposals or `TODO_` (see
+SPECIFICATION.md 15 and IMPLEMENTATION_PLAN.md). See `docs/platform-test.md` for the test
+procedure and the known limits. Details follow below.
+
 ### Added (web UI, live mode)
 - Editing on the project API: the timeline shows the project (`GET /project`, WebSocket `project` deltas with
   revision check) with move (also across tracks), trim, split, delete, duplicate, copy/paste, gain, fades, good/bad,
@@ -118,15 +130,6 @@ versioning follows SemVer.
 - Not included: UI connection, groups, listening to recorded files, Ambisonics downmix,
   WHEP session resource (`PATCH`/`DELETE`), `MEDIAMTX_API_URL` use. The new endpoints fall under
   the `API_TOKEN` check of `/api/v1`.
-
-## [0.1.0] - 2027-01-01
-
-First release for a test on the MXL platform. Contents: NMOS receivers per input (1 to 64
-channels, created at run time over the API), recording of MXL flows to one mono WAV file per
-channel (32-bit float, BWF `bext`/iXML), takes in `LIBRARY_DIR`, REST API and WebSocket
-(`/api/v1`, draft), metrics and probes, and the web UI (live mode). Not included: editing,
-export, ring recording, WebRTC monitoring, pass-through, authentication. See
-`docs/platform-test.md` for the test procedure and the known limits. Details follow below.
 
 ### Added (web UI delivery and platform test, backend and container only)
 - The backend serves the built web UI on `WEB_PORT`: `GET /`, static files and an
