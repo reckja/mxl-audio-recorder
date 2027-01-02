@@ -58,9 +58,14 @@ export const getTakes = () => snap.takes;
 export { toast };
 /** Projekt neu laden (Start, Wiederverbinden, Lücke in der Revision, Aufnahmestart für die virtuellen Clips) */
 let loading: Promise<void> | null = null;
+let loadAgain = false;
 export function loadProject(): Promise<void> {
-  if (loading) return loading;
-  loading = api.project().then((p) => { setProject(p); push(); }).catch((e) => { if (!(e instanceof ApiError && (e.code === 'network' || e.status === 404))) fail(e); }).finally(() => { loading = null; });
+  // Läuft schon eine Anfrage, könnte ihre Antwort älter sein als die Änderung, die zum neuen Aufruf führt: danach noch einmal laden
+  if (loading) { loadAgain = true; return loading; }
+  loading = api.project().then((p) => { setProject(p); push(); }).catch((e) => { if (!(e instanceof ApiError && (e.code === 'network' || e.status === 404))) fail(e); }).finally(() => {
+    loading = null;
+    if (loadAgain) { loadAgain = false; void loadProject(); }
+  });
   return loading;
 }
 /** Ein Kommando der Projekt-API: die Antwort wird angewendet (Revision geprüft), danach `after`; bei Fehler Meldung und Serverzustand */

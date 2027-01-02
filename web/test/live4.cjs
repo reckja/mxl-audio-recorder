@@ -117,7 +117,7 @@ const S0 = 2000000, SR = 48000, LEN = 16 * SR; // Take-Anfang (Frames auf dem Ta
   ok('M2 rename: PATCH /project/markers/{id} {name}', await until(async () => reqs(m, 'PATCH', /^\/project\/markers\/m\d+$/).some((r) => r.body.name === 'Strophe')) && await until(async () => (await p.locator('[data-marker-id]', { hasText: 'Strophe' }).count()) === 1));
   const mid = Object.values(P().markers).find((k) => k.name === 'Strophe').id;
   await api(m, 'PATCH', `/project/markers/${mid}`, { t: S0 + 5 * SR });
-  ok('M3 a change from outside (another client) moves the flag without reload', await until(async () => { const f = await bx(p.locator(`[data-marker-id="${mid}"]`)); return f && Math.abs(f.x - (lane.x + 5 * 33.2)) < 12; }));
+  ok('M3 a change from outside (another client) moves the flag without reload', await until(async () => { await toStart(); const f = await bx(p.locator(`[data-marker-id="${mid}"]`)); return f && Math.abs(f.x - (lane.x + 5 * 33.2)) < 12; }));
   await p.locator(`[data-live-markers] [data-marker-row="${mid}"] [data-marker-delete]`).click();
   ok('M4 delete: DELETE /project/markers/{id}', await until(async () => reqs(m, 'DELETE', /^\/project\/markers\//).length === 1 && (await p.locator('[data-marker-id]').count()) === 2));
   await p.locator('.tabs button').nth(0).click();
